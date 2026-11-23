@@ -1,0 +1,9 @@
+{
+  "allowed_config_sha256": {
+    "3e88fcf81907d2275140d1e1b566ead516557e74f22f77d8992ca2c2b66b0576": "configs/wave_bp.cfg: the WaveBP configuration, chirp slope 66.5 MHz/us (default of the Recorder)",
+    "9935c165521ff091abaf45de783085bebd9d1b4ca834d1fdabae6a603de1258d": "configs/base_line.cfg: the baseline, chirp slope 65 MHz/us",
+    "fa96862d718139eaf582cc17b86cbae8a9d2fef9fe723c741fcd2d3ec0493d4f": "configs/IWR6843AOP_BP_RawADC_v2_candidate.cfg: raw-ADC configuration v2, chirp slope 100.02 MHz/us, 8 Msps (added 2026-10-14)"
+  },
+  "phase_calibration_dir": "calibration",
+  "live_qc_throttle_s": 0.5
+}

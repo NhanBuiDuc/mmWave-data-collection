@@ -1,0 +1,36 @@
+# Code only. Recordings, results data, models and logs stay local (about 115 GB).
+/*
+!/.gitignore
+!/README.md
+!/NOTICE
+!/pyproject.toml
+!/*.bat
+!/KE_HOACH_THU_THAP_85_NGUOI.md
+!/calibration.json
+!/recorder_settings.json
+!/recorder_settings_v2.json
+!/src/
+!/scripts/
+!/tests/
+!/configs/
+!/docs/
+!/results/
+
+# results/: keep only the experiment scripts, not their outputs
+/results/**
+!/results/**/
+!/results/**/*.py
+!/results/**/*.sh
+
+# Never commit data or build files, wherever they are
+__pycache__/
+*.pyc
+*.egg-info/
+.venv/
+*.bin
+*.npz
+*.npy
+*.f64
+*.pt
+*.ckpt
+*.jsonl

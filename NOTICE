@@ -1,0 +1,27 @@
+radarpipe
+Copyright 2026 the radarpipe authors.
+
+This product was written from scratch. Some algorithms are re-implementations of ideas
+from the following Apache-2.0 licensed projects (no source code was copied verbatim):
+
+* OpenRadar (https://github.com/PreSenseRadar/OpenRadar), Copyright 2019 The OpenRadar Authors.
+  Ideas used: vectorised cell-averaging CFAR with scipy.ndimage convolution, TDM-MIMO TX
+  separation, DCA1000 UDP command framing.
+
+* mmVital-Signs (https://github.com/KylinC/mmVital-Signs), derived from the TI mmWave
+  vital-signs lab. Ideas used: 3-point impulse-noise removal after phase unwrapping,
+  spectral-peak confidence metric, breathing-harmonic rejection for the heart-rate peak.
+
+Hardware protocol and data-format facts come from Texas Instruments documentation:
+DCA1000EVM User's Guide (SPRUIJ4A), mmWave Studio DCA1000 reference code, 60GHz mmWave
+Sensor EVMs User's Guide (SWRU546E, IWR6843AOPEVM antenna layout, Figure 4-8).
+
+The GPL-licensed open_radar_processing project and the unlicensed blood-pressure projects in
+demo_source_code were read for reference only; nothing from them is included.
+
+Blood-pressure package (radarpipe.bp, pipeline/bp_stages.py): algorithms re-implemented from
+the method descriptions of the published papers in D:\mmwave_blood_pressure\papers (PolyPulse
+2026, Singh 2023, Vysotskaya 2023, mmBP 2022, airBP 2023, CardiacDuration 2025, TRCCBP 2023,
+RF-BP 2024, DualStageBP 2025, Bahmani 2025, Yu & Lowe 2026 ISO 81060 review, Falconer 2026
+Lancet review). No code from the papers' repositories was copied (PolyPulse's MIT code and
+TRCCBP's repository were not used). Unspecified parameters are marked "(ours)" in the code.

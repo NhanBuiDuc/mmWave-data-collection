@@ -1,0 +1,7 @@
+{
+  "allowed_config_sha256": {
+    "fa96862d718139eaf582cc17b86cbae8a9d2fef9fe723c741fcd2d3ec0493d4f": "configs/IWR6843AOP_BP_RawADC_v2_candidate.cfg: raw-ADC configuration v2 (slope 100.02 MHz/us, 8 Msps), Phase 1 validation of 2026-10-14"
+  },
+  "phase_calibration_dir": "calibration",
+  "live_qc_throttle_s": 0.5
+}

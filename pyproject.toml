@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "radarpipe"
+version = "0.3.6"
+description = "IWR6843AOP + DCA1000EVM raw-ADC recording and step-by-step radar processing with per-stage visualization"
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.24", "scipy>=1.10", "matplotlib>=3.7", "pyserial>=3.5"]
+
+[project.scripts]
+radarpipe = "radarpipe.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
