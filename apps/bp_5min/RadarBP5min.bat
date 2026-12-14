@@ -5,7 +5,8 @@ rem paper); the radar starts by itself 5 s after that. When the session has ende
 rem that opens (or later in RadarBPReview.bat). Other options as for RadarBPRecorder.bat, e.g.
 rem   RadarBP5min.bat --h10 on            the Polar H10 belt beside it (its heart rate, not the radar's)
 rem   RadarBP5min.bat --no-position       without the set-up check
+rem English texts; add --lang vi for Vietnamese.
 rem Sessions go to recordings/5min (the folder can be changed on the set-up page, 'Thu muc luu buoi do').
 call "%~dp0..\_env.bat"
-"%RADAR_PY%" -X utf8 -m radarpipe recorder --builtin 5min --lang vi --out recordings/5min %*
+"%RADAR_PY%" -X utf8 -m radarpipe recorder --builtin 5min --out recordings/5min %*
 if errorlevel 1 pause

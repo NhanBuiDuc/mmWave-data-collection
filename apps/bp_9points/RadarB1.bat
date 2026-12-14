@@ -8,7 +8,8 @@ rem numbers (write them on paper); the radar starts by itself 5 s after that and
 rem 9th position a last Omron reading (10 in all). When the session has ended, type the 10 readings on the
 rem page that opens (or later in RadarBPReview.bat). Other options as for RadarBPRecorder.bat, e.g.
 rem   RadarB1.bat --h10 on            the Polar H10 belt beside it (its heart rate, not the radar's)
+rem English texts; add --lang vi for Vietnamese.
 rem Sessions go to recordings/b1 (the folder can be changed on the set-up page, 'Thu muc luu buoi do').
 call "%~dp0..\_env.bat"
-"%RADAR_PY%" -X utf8 -m radarpipe recorder --builtin b1 --lang vi --out recordings/b1 %*
+"%RADAR_PY%" -X utf8 -m radarpipe recorder --builtin b1 --out recordings/b1 %*
 if errorlevel 1 pause

@@ -5,7 +5,7 @@
 at random when Start is pressed (seed and order in `meta.json`). No rest step, no set-up check (B1 moves the radar on purpose).
 For each position the window shows the 9 points (red: now, grey: recorded, white: still to record): put the radar on the red
 one, START on the Omron + Space, Space again when the Omron shows its numbers; the radar starts 5 s later. After the 9th
-position a last Omron reading (10 readings in all). Vietnamese texts. Sessions go to `recordings/b1`.
+position a last Omron reading (10 readings in all). English texts (`--lang vi`: Vietnamese). Sessions go to `recordings/b1`.
 
 Code: `src/radarpipe/recorder/protocols/nine_points.py` (positions, random order, steps),
 `nine_points_view.py` (the 3 × 3 picture); the window, engine and storage are shared with the 5-minute session.

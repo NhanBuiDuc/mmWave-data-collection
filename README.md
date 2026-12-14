@@ -526,8 +526,8 @@ strings). Giao diện tiếng Anh; thêm `--lang vi` để dùng tiếng Việt.
 .\tools\RadarBPRecorder.bat --cfg configs\wave_bp.cfg         # radar chạy cấu hình WaveBP (slope 66.5 MHz/µs)
 .\tools\RadarBPRecorder.bat --replay recordings\sessions\<tên>  # xem lại một buổi đo (theo config_used.cfg của buổi đó)
 .\tools\RadarBPRecorder.bat --plan plan.csv --folder "{date}_{subject}_lan{n}"
-.\apps\bp_5min\RadarBP5min.bat                                       # bản 5 phút: Omron 1 → radar 5 phút → Omron 2 (tiếng Việt)
-.\apps\bp_9points\RadarB1.bat                                           # đợt 2, Protocol B1: 9 vị trí radar thứ tự ngẫu nhiên (tiếng Việt)
+.\apps\bp_5min\RadarBP5min.bat                                       # bản 5 phút: Omron 1 → radar 5 phút → Omron 2 (English; `--lang vi`: tiếng Việt)
+.\apps\bp_9points\RadarB1.bat                                           # đợt 2, Protocol B1: 9 vị trí radar thứ tự ngẫu nhiên (English; `--lang vi`: tiếng Việt)
 .\tools\RadarBPReview.bat                                     # xem lại buổi đo trên một trục thời gian, nhập / sửa số Omron
 ```
 
@@ -541,13 +541,13 @@ strings). Giao diện tiếng Anh; thêm `--lang vi` để dùng tiếng Việt.
   lần đo chưa có số thì chương trình hỏi lại; số nhập sau được trong RadarBPReview. Cột `note` có `radar_hr=..`
   (nhịp tim radar lúc Omron có số). `meta.json`: `operator`, `omron_entry`, `omron_guard_s`. Cách cũ (gõ số ngay
   ở Space lần 2, radar chờ Space): `--omron-now`.
-- **Bản 5 phút** (`apps\bp_5min\RadarBP5min.bat` = `--builtin 5min --lang vi`, protocol `omron_radar5min_v1`): kiểm tra vị trí
+- **Bản 5 phút** (`apps\bp_5min\RadarBP5min.bat` = `--builtin 5min`, protocol `omron_radar5min_v1`): kiểm tra vị trí
   → Omron 1 → radar 5 phút → Omron 2. Không có bước nghỉ trước Omron 1. Ô "Người thu dữ liệu" ở trang thiết lập
   (nhớ tên lần trước; `--operator`) được ghi vào `session.json` và `meta.json`.
   Lưu ý cho `make_labels.py`: điểm giữa đoạn radar 5 phút cách thời điểm số đo của Omron 1 khoảng 175 s và của
   Omron 2 khoảng 170 s + thời gian chờ trước khi bấm START lần 2; `MAX_GAP_S` = 180 s, nên bấm START cho Omron 2
   trong vòng 10 giây sau khi radar dừng, nếu không đoạn radar chỉ còn nhãn một phía (tier B).
-- **Protocol B1, đợt 2** (`apps\bp_9points\RadarB1.bat` = `--builtin b1 --lang vi --out recordings/b1`, protocol
+- **Protocol B1, đợt 2** (`apps\bp_9points\RadarB1.bat` = `--builtin b1 --out recordings/b1`, protocol
   `b1_nine_positions_v1`, báo cáo 23/11/2026): 9 vị trí radar X = 47.5 / 50 / 52.5 cm × Y = −5 / 0 / +5 cm
   (`plan.B1_POINTS`, Y dương = bên phải người được đo). Bấm Start là bốc thứ tự ngẫu nhiên của 9 vị trí
   (`plan.b1_order(seed)`; `meta.json` → `b1`: `seed`, `order`, `points_cm`). Không có bước nghỉ, không có kiểm tra
