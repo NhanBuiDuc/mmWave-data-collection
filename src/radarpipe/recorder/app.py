@@ -43,6 +43,7 @@ import html
 import math
 from pathlib import Path
 import queue
+import secrets
 import shutil
 import sys
 import tempfile
@@ -56,6 +57,7 @@ import pyqtgraph as pg
 
 from radarpipe import calibration, labeling
 from radarpipe.config import RadarConfig
+from radarpipe.recorder.protocols.nine_points_view import PointGrid
 from radarpipe.h10.service import CHECK_S, POST_ROLL_S, H10Service
 from radarpipe.h10.sync import check_lines, describe as describe_h10
 from radarpipe.recorder import plan as P, qc as Q, settings as S, system
@@ -293,6 +295,8 @@ class RecorderWindow(QtWidgets.QMainWindow):
         self._placed = self._place_since = self._place_drawn = None  # the snapshot that passed, since when, last drawn
         self._zero_told = 0.0
         self._alarm_at = self._alarm_end = None                     # the call back after a long radar step
+        self.b1_grids: list[PointGrid] = []                          # the 9 positions on the Omron and radar pages (plan b1)
+        self._b1 = False                                             # the session that runs is a b1 session
         self._build()
         for keys, slot in (("Space", self.on_space), ("F5", self.start), ("F6", self.on_note), ("F8", self.on_finish),
                            ("Right", self.on_skip), ("Left", self.on_back), ("P", self.on_pause), ("R", self.on_retry),
@@ -548,6 +552,8 @@ class RecorderWindow(QtWidgets.QMainWindow):
         head.addLayout(left, 1)
         head.addWidget(self.l_rclock)
         head.addWidget(self.b_radar)
+        self.b1_grids.append(PointGrid(t, 340, 280))
+        head.addWidget(self.b1_grids[-1])
         box.addLayout(head)
         tools = QtWidgets.QHBoxLayout()                      # the chest bin by hand
         self.b_lock = _button(t["btn_lock"], self.on_lock, tip=t["tip_lock"])
@@ -590,6 +596,8 @@ class RecorderWindow(QtWidgets.QMainWindow):
         self.l_csub, self.l_ctimer = _label("", 16, centre=True), _label("", 14, color=INK_2, centre=True)
         box.addWidget(self.l_cstep)
         box.addStretch(1)
+        self.b1_grids.append(PointGrid(t, 520, 430))         # plan b1: where the radar goes before this reading
+        box.addWidget(self.b1_grids[-1], 0, QtCore.Qt.AlignHCenter)
         for widget in (self.l_cprompt, self.l_csub, self.l_ctimer):
             box.addWidget(widget)
         grid = QtWidgets.QGridLayout()
@@ -629,6 +637,8 @@ class RecorderWindow(QtWidgets.QMainWindow):
         box.addWidget(pill)
         box.addWidget(_label(t["sync_note"], 12, color=INK_2, centre=True))
         box.addStretch(2)
+        for grid in self.b1_grids:                           # shown only while a b1 session runs
+            grid.hide()
         return page
 
     def _entry_page(self):
@@ -720,14 +730,27 @@ class RecorderWindow(QtWidgets.QMainWindow):
         self.l_emsg.setText(text + ("   " + t["entry_missing"].format(n=missing) if missing else ""))
         self.l_emsg.setStyleSheet(f"font-size: 14px; font-weight: 600; color: {YELLOW if missing else GREEN}; border: none;")
 
+    def _b1_state(self, index: int) -> tuple[str, set]:
+        """Plan b1, at step `index`: (the position of the radar step that comes now: that step itself or the one
+        after the Omron reading under way, '' after the 9th; the positions recorded so far)."""
+        steps, status = self.runner.steps, self.runner.status
+        now = next((P.b1_point(s) for s in steps[max(index, 0):] if P.b1_point(s)), "")
+        return now, {P.b1_point(s) for s, state in zip(steps, status) if P.b1_point(s) and state in ("done", "repeated")}
+
     def _show_plan(self, steps, status, current: int) -> None:
         self.plan_list.clear()
+        # plan b1: a position is shown when its turn comes (the order was drawn at Start), never before
+        hide = self.mode in ("setup", "starting", "running")
+        reveal = next((i for i in range(max(current, 0), len(steps)) if P.b1_point(steps[i])), -1) if current >= 0 else -1
         for i, step in enumerate(steps):
             state = status[i] if i < len(status) else ""
             mark = "▶" if i == current else {"done": "●", "repeated": "●", "skipped": "–"}.get(state, "○")
             length = ("≈" if step.type == P.CUFF else "") + _clock(step.duration_s)
             verdict, whole = self._qc_marks.get(step.number, ("", ""))       # of a radar step that was checked
-            item = QtWidgets.QTreeWidgetItem([f"{mark}  {step.number}  {step.name}" + f" · {verdict}" * bool(verdict),
+            name = step.name
+            if hide and P.b1_point(step) and i > reveal and not state:
+                name = name.replace(P.b1_point(step), self.t["b1_hidden"])
+            item = QtWidgets.QTreeWidgetItem([f"{mark}  {step.number}  {name}" + f" · {verdict}" * bool(verdict),
                                               length])
             item.setToolTip(0, whole)
             item.setTextAlignment(1, QtCore.Qt.AlignRight)
@@ -774,13 +797,15 @@ class RecorderWindow(QtWidgets.QMainWindow):
         self.l_check.setText(f"<span style='color:{RED}'>{text}</span>")
 
     # ------------------------------------------------------------------ set-up
-    def _plan(self) -> tuple[str, list]:
-        """(name, steps) of the plan chosen in the combo box; ValueError for a bad plan file."""
+    def _plan(self, seed: int | None = None) -> tuple[str, list]:
+        """(name, steps) of the plan chosen in the combo box; ValueError for a bad plan file. Plan b1: the
+        order of the 9 positions drawn with `seed` (Start), P1..P9 without one (the plan shown before Start)."""
         index = self.plan_box.currentIndex() if hasattr(self, "plan_box") else 0
         if self.args.plan and index == 0:
             return Path(self.args.plan).name, P.read_plan(self.args.plan)
         kind = P.BUILTIN_PLANS[index - (1 if self.args.plan else 0)]
-        return kind, P.builtin_plan(kind, self.t, not getattr(self.args, "no_position", False))
+        order = P.b1_order(seed) if kind == "b1" and seed is not None else None
+        return kind, P.builtin_plan(kind, self.t, not getattr(self.args, "no_position", False), order)
 
     def _folder(self) -> str:
         """Name of the next session folder from the template field (ValueError for a bad template)."""
@@ -1033,8 +1058,9 @@ class RecorderWindow(QtWidgets.QMainWindow):
             folder = self._folder()
         except ValueError as exc:
             return self._say(t["bad_folder"].format(why=exc))
+        seed = secrets.randbits(32)                          # plan b1: this participant's order of the 9 positions
         try:
-            name, steps = self._plan()
+            name, steps = self._plan(seed)
             config = RadarConfig.from_file(args.cfg)
             settings, carried, line, cfg_file = self._carried(config)
         except _Refused as exc:
@@ -1058,6 +1084,10 @@ class RecorderWindow(QtWidgets.QMainWindow):
                 "cuff_arm": ARMS[self.fields["cuff_arm"].currentIndex()], "screen_hidden": self.c_hidden.isChecked(),
                 "operator": info["operator"], "omron_entry": "after the session (paper)" if self._later else "at once",
                 "omron_guard_s": P.CUFF_GUARD_S if self._later else None}
+        if any(P.b1_point(s) for s in steps):
+            meta["b1"] = {"seed": seed, "order": [P.b1_point(s) for s in steps if P.b1_point(s)], "radar_s": P.B1_RADAR_S,
+                          "points_cm": {k: {"x": x, "y": y} for k, (x, y) in P.B1_POINTS.items()},
+                          "y_positive": "participant's right"}
         if info["operator"]:
             self._remember.setValue("operator", info["operator"])
         root = self._out()
@@ -1134,6 +1164,9 @@ class RecorderWindow(QtWidgets.QMainWindow):
                                            _Sink(self.store, self.sounds, self._step_done, self._reading), self._later)
                 self.l_session.setText(f"   {self.store.path.name} · {self.t['plan_of'].format(plan=self.store.info['plan'])}")
                 self.mode, self._waiting_first = "running", True
+                self._b1 = any(P.b1_point(s) for s in steps)
+                for grid in self.b1_grids:
+                    grid.setVisible(self._b1)
                 if self.h10 is not None:                         # never a reason not to record: only said, so that it is known
                     self.b_h10_off.setEnabled(False)
                     self._attach_h10()
@@ -1292,6 +1325,10 @@ class RecorderWindow(QtWidgets.QMainWindow):
             processor.zero_wanted = False                    # asked for on the set-up page, not taken there: dropped
         self.done_row.setVisible(phase == P.DONE)
         self._auto_end_at = time.perf_counter() + AUTO_END_S if phase == P.DONE else None
+        if self._b1:
+            now, done = self._b1_state(view["index"])
+            for grid in self.b1_grids:
+                grid.show_points(now, done)
         if phase == P.DONE:
             self.stack.setCurrentIndex(1)
             for label, text in ((self.l_step, ""), (self.l_clock, "✓"), (self.l_prompt, t["plan_done"]),
@@ -1818,7 +1855,7 @@ class RecorderWindow(QtWidgets.QMainWindow):
         self.l_rec.setStyleSheet(f"font-size: 14px; font-weight: 600; color: {SERIES[1]}; border: none;")
         self.l_rstep.setText(session.meta.get("config_summary", ""))
         self.l_rprompt.setText(t["review"].format(name=session.path.name))
-        for widget in (self.b_radar, self.l_rclock):
+        for widget in (self.b_radar, self.l_rclock, *self.b1_grids):
             widget.hide()
         self.review_bar.show()
         self.stack.setCurrentIndex(2)

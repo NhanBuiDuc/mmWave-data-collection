@@ -31,7 +31,7 @@ import numpy as np
 
 BP_NAMES = ("bp-ptt", "bp-morphology", "bp-timing", "bp-trccbp", "bp-rfbp", "bp-dualstage", "bp-wavebp")
 PIPELINE_NAMES = ("pointcloud", "vitals", *BP_NAMES)
-BUILTIN_PLAN_NAMES = ("calib", "step", "rest", "handgrip", "5min")      # recorder.plan.BUILTIN_PLANS, without importing it
+BUILTIN_PLAN_NAMES = ("calib", "step", "rest", "handgrip", "5min", "b1")    # recorder.plan.BUILTIN_PLANS, without importing it
 DEFAULT_BP_MODEL = Path("models/wavebp_erlangen_v2.pt")      # exported checkpoint, see docs/tfda/10
 DEFAULT_BP_PRIOR = Path("models/bp_prior_zenodo.json")
 COLORS = {"PASS": "\033[32m", "WARN": "\033[33m", "FAIL": "\033[31m"}
@@ -810,7 +810,8 @@ def _recorder_args(p):
                    help="Polar H10 belt (its heart rate, not the radar's): connect it when the window opens; its packets go "
                         "to <session>/h10: on, off, or as it was when the window was closed (default)")
     p.add_argument("--builtin", choices=BUILTIN_PLAN_NAMES, help="built-in plan offered first (5min: Omron, 5 minutes "
-                                                                 "of radar, Omron)")
+                                                                 "of radar, Omron; b1: 9 radar positions in random order, "
+                                                                 "Omron and 4 minutes of radar at each, a last Omron)")
     p.add_argument("--operator", default="", help="who collects the data (default: the last one typed); editable in the window")
     p.add_argument("--omron-now", action="store_true",
                    help="type the Omron numbers at the second Space, as before 2026-10-29 (default: on paper, typed after "
@@ -873,6 +874,49 @@ def _datarec(args) -> int:
     """radarpipe.datarec. It shows no vital signs and no blood pressure."""
     from radarpipe.datarec.app import run
     return run(args)
+
+
+def _cfgverify_args(p):
+    p.add_argument("--cfg", type=Path, help="radar config shown first; any .cfg file can be chosen in the window")
+    p.add_argument("--port", default="COM4", help="CLI UART (CP2105 Enhanced COM Port)")
+    p.add_argument("--data-port", default="COM5", help="data UART (CP2105 Standard COM Port), 921600 baud")
+    p.add_argument("--seconds", type=float, default=20.0, help="how long the frame headers are read")
+    p.add_argument("--no-window", action="store_true",
+                   help="no window: analyse, compare with TI's code and measure on the radar, print the report")
+    p.add_argument("--stats", action="store_true", help="with --no-window: guiMonitor -1 0 0 0 0 0 1 (stats TLV)")
+    p.add_argument("--offline", action="store_true", help="with --no-window: do not touch the radar")
+    p.add_argument("--dca", action="store_true",
+                   help="with --no-window: measure the LVDS stream with TI's DCA1000 CLI instead of the data UART "
+                        "(needed above ~125 Hz, where the demo writes no frame headers)")
+
+
+@command("cfgverify", "Config Verify: does the radar run the cfg? TI firmware's frame headers + TI Visualizer's own code",
+         _cfgverify_args)
+def _cfgverify(args) -> int:
+    """radarpipe.cfgverify: evidence from the firmware and from TI's code, not from radarpipe's own arithmetic."""
+    if not args.no_window:
+        from radarpipe.cfgverify.app import main
+        return main(args)
+    from radarpipe.cfgverify import session, ti_reference
+    from radarpipe.config import RadarConfig, read_commands
+    cfg_path = args.cfg or Path("configs/IWR6843AOP_BP_RawADC_v2_candidate.cfg")
+    cfg = RadarConfig.from_commands(read_commands(cfg_path))
+    print("\n".join(session.describe(cfg)) + "\n")
+    print("\n".join(ti_reference.compare(cfg_path).lines()) + "\n")
+    if args.offline:
+        return 0
+    if args.dca:
+        from datetime import datetime
+        from radarpipe.cfgverify import ti_dca
+        folder = session.ROOT / "verify" / f"{datetime.now():%Y%m%d_%H%M%S}_dca"     # short: TI's CLI cuts long paths
+        dres = ti_dca.measure(Path(cfg_path), folder, args.port, args.seconds)
+        text = "\n".join(dres.lines())
+        (folder / "report_dca.txt").write_text(text + "\n\n" + dres.log_text, encoding="utf-8")
+        print(text + f"\nVERDICT  {'PASS' if dres.ok else 'FAIL'}   ({folder})")
+        return 0 if dres.ok else 1
+    res = session.run(cfg_path, args.port, args.data_port, args.seconds, stats_on=args.stats)
+    print((res.folder / "report.txt").read_text(encoding="utf-8"))
+    return 0 if res.verdict.startswith("PASS") else 1
 
 
 def _pose_args(p):

@@ -14,7 +14,6 @@ rem 100.02 MHz/us, 8 Msps, config_sha256 fa96862d...; the default since 2026-10-
 rem recorder_settings.json (in this folder; another file with --settings) lists the radar configs a session may be
 rem recorded with, by config_sha256. A cfg that is not listed, or no readable settings file: nothing is recorded.
 rem --replay needs no settings.
-cd /d "%~dp0"
-set PYTHONPATH=src
-"D:\miniconda\envs\ncs2\python.exe" -X utf8 -m radarpipe recorder %*
+call "%~dp0..\apps\_env.bat"
+"%RADAR_PY%" -X utf8 -m radarpipe recorder %*
 if errorlevel 1 pause

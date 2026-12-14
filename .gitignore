@@ -1,32 +1,20 @@
-# Code only. Recordings, results data, models and logs stay local (about 115 GB).
-/*
-!/.gitignore
-!/README.md
-!/NOTICE
-!/pyproject.toml
-!/*.bat
-!/KE_HOACH_THU_THAP_85_NGUOI.md
-!/calibration.json
-!/recorder_settings.json
-!/recorder_settings_v2.json
-!/src/
-!/scripts/
-!/tests/
-!/configs/
-!/docs/
-!/results/
+# Code, configs, docs and tests go up. Recordings, results data, trained weights, logs, build output stay local
+# (about 115 GB on the lab PC).
 
-# results/: keep only the experiment scripts, not their outputs
+# data and outputs, wherever they are
+/recordings/
 /results/**
 !/results/**/
 !/results/**/*.py
 !/results/**/*.sh
-
-# Never commit data or build files, wherever they are
-__pycache__/
-*.pyc
-*.egg-info/
-.venv/
+/models/
+/logs/
+/verify/
+/s2m/out/
+/s2m/remotion/node_modules/
+/s2m/remotion/out/
+/halo_hr/data/
+/halo_hr/last_polar.json
 *.bin
 *.npz
 *.npy
@@ -34,3 +22,18 @@ __pycache__/
 *.pt
 *.ckpt
 *.jsonl
+*.log
+*.err
+*.mp4
+*.wav
+*.mp3
+
+# build and tool files
+__pycache__/
+*.pyc
+*.egg-info/
+.venv/
+node_modules/
+.claude/
+.pytest_cache/
+Thumbs.db

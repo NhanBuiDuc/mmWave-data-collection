@@ -22,12 +22,17 @@ from dataclasses import dataclass
 import math
 from pathlib import Path
 
+from radarpipe.recorder.protocols import five_min, nine_points
+
 REST, CUFF, RADAR, INTERVENTION, POSITION = "rest", "cuff", "radar", "intervention", "position"
 STEP_TYPES = (REST, CUFF, RADAR, INTERVENTION, POSITION)
 PLAN_COLUMNS = ("step", "name", "type", "duration_s", "prompt")
-BUILTIN_PLANS = ("calib", "step", "rest", "handgrip", "5min")    # the first one is what the window offers first
-PROTOCOLS = {"calib": "wavebp_sbpdbp_v1", "5min": "omron_radar5min_v1"}   # meta.json `protocol` of a built-in plan that has a name of its own
-FIVE_MIN_S = 300                               # '5min': Omron, 5 minutes of radar, Omron
+BUILTIN_PLANS = ("calib", "step", "rest", "handgrip", "5min", "b1")    # the first one is what the window offers first
+PROTOCOLS = {"calib": "wavebp_sbpdbp_v1", "5min": five_min.PROTOCOL,        # meta.json `protocol` of a built-in plan that
+             "b1": nine_points.PROTOCOL}                                      # has a name of its own
+FIVE_MIN_S = five_min.RADAR_S                  # '5min': Omron, 5 minutes of radar, Omron   (protocols/five_min.py)
+B1_RADAR_S = nine_points.RADAR_S               # 'b1': 4 minutes of radar per position       (protocols/nine_points.py)
+B1_POINTS = nine_points.POINTS                 # the 9 radar positions of Protocol B1, cm: (X distance, Y offset, + = right)
 CUFF_GUARD_S = 5.0                             # entry_later: the radar step after an Omron reading starts this long after
                                                # the Omron showed its numbers (train_RF-BP/make_labels.py CUFF_GUARD_S)
 CALIB_GAP_S = 60                               # [OURS] implementation plan A4: C1 and C2 are one minute apart
@@ -60,7 +65,15 @@ def protocol(plan: str) -> str:
     return PROTOCOLS.get(plan, plan)
 
 
-def builtin_plan(kind: str, names: dict, position: bool = False) -> list[Step]:
+b1_order = nine_points.order                    # the order of the 9 positions for one participant, drawn with a seed
+
+
+def b1_point(step: Step) -> str:
+    """The position ('P1'..'P9') a b1 radar step records, '' for any other step."""
+    return nine_points.point(step)
+
+
+def builtin_plan(kind: str, names: dict, position: bool = False, order: list[str] | None = None) -> list[Step]:
     """A built-in plan. 'calib' (the default, protocol wavebp_sbpdbp_v1; 17 steps): rest, the two
     calibration readings C1 and C2 at rest a minute apart, a minute of rest right after C2 (S_cal
     of the implementation plan, section 7: train_RF-BP/make_labels.py cuts it into a piece of its
@@ -69,12 +82,18 @@ def builtin_plan(kind: str, names: dict, position: bool = False) -> list[Step]:
     it. 'step' is the 14-step plan it replaces as the default (rest, 3 readings, step test, 4
     readings), 'handgrip' the same with a hand-grip instead, 'rest' without any intervention.
     '5min' (protocol omron_radar5min_v1): an Omron reading, FIVE_MIN_S of radar, an Omron reading.
+    'b1' (protocol b1_nine_positions_v1, no rest): for each of the 9 positions in `order` (default
+    P1..P9, only for showing the plan before a session) an Omron reading, during whose wait the radar is
+    put on that position, then B1_RADAR_S of radar; a last Omron reading after the 9th. Never with the
+    set-up check: it accepts one distance range, B1 moves the radar on purpose.
     `names` is the strings table (step names and prompts in the chosen language). With `position`
     the plan starts with the set-up check (its 30 s are only an estimate for the plan total)."""
     cuff, radar = (CUFF, 60, names["prompt_cuff"]), (RADAR, 60, names["prompt_radar"])
+    if kind == "b1":
+        return [Step(i, *row) for i, row in enumerate(nine_points.rows(names, order), 1)]
     rows = [(names["step_rest"], REST, 300, names["prompt_rest"])]
     if kind == "5min":
-        rows = [("Omron 1", *cuff), (names["step_radar5"], RADAR, FIVE_MIN_S, names["prompt_radar"]), ("Omron 2", *cuff)]
+        rows = five_min.rows(names)
     elif kind == "calib":
         rows += [("Cuff C1", *cuff), (names["step_gap"], REST, CALIB_GAP_S, names["prompt_rest"]), ("Cuff C2", *cuff),
                  (names["step_after_c2"], REST, CALIB_REST_S, names["prompt_rest"]),

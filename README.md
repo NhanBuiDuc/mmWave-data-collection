@@ -7,6 +7,12 @@ rồi chạy pipeline xử lý; **mỗi bước lưu một hình PNG** và `summ
 
 ```
 trial_v1/
+  apps/                        3 chương trình, mỗi chương trình một thư mục (launcher .bat + README riêng)
+    bp_5min/                   RadarBP5min.bat (+ _DEMO.bat, demo_recorder.py): Omron, radar 5 phút, Omron
+    bp_9points/                RadarB1.bat: Protocol B1, 9 vị trí radar, 4 phút mỗi vị trí, thứ tự ngẫu nhiên
+    config_check/              CfgVerify.bat: firmware, tần số, tham số radar đang chạy, gửi config và phản hồi COM4
+    _env.bat                   dùng chung: về thư mục dự án, PYTHONPATH=src, RADAR_PY (python của env ncs2)
+  tools/                       launcher còn lại: RadarBPRecorder, RadarBPReview, DataRecorder, RadarPose, RadarS2M
   configs/                     cấu hình radar (.cfg của mmWave SDK demo); từ 07/10/2026 có hai file
     base_line.cfg              cấu hình baseline, cfg mặc định: 3 TX x 4 vòng, 200 fps, 9.8 MB/s (sóng mạch,
                                huyết áp; chirp: 65 MHz/µs, 256 mẫu ở 5 Msps)
@@ -25,6 +31,9 @@ trial_v1/
       detection.py             CA-CFAR 2D, gom đỉnh
       angle.py                 mảng ảo 2D của AOP, FFT góc, toạ độ xyz
       vitals.py                chọn bin ngực, pha, dịch chuyển, lọc, ước lượng nhịp
+    recorder/                  Radar BP Recorder (cửa sổ, engine, lưu buổi đo, QC); recorder/protocols/ =
+                               five_min.py (5 phút), nine_points.py + nine_points_view.py (B1, 9 vị trí)
+    cfgverify/                 Radar Config Check (probe COM4, session/tiuart COM5, ti_dca, ti_reference)
     bp/                        huyết áp: signal, beats, features, models, nets, evaluate, workflow
     viz/                       style.py (bảng màu chung) + plots.py / bp_plots.py (một hình mỗi bước)
     pipeline/                  stage.py (Stage + run_pipeline) + stages.py (pointcloud, vitals)
@@ -74,7 +83,7 @@ rơi vào bin 9 / 10 / 11, cổng ngực 0.30–0.70 m là bin 7 đến 15.
 Chạy cấu hình WaveBP:
 
 ```powershell
-.\RadarBPRecorder.bat --cfg configs\wave_bp.cfg                                # Recorder
+.\tools\RadarBPRecorder.bat --cfg configs\wave_bp.cfg                                # Recorder
 & $py -X utf8 -m radarpipe record --cfg configs\wave_bp.cfg --frames 12000     # một bản ghi 60 s
 & $py -X utf8 -m radarpipe live --cfg configs\wave_bp.cfg
 & $py -X utf8 -m radarpipe calibrate --cfg configs\wave_bp.cfg --distance 0.45
@@ -176,6 +185,39 @@ trên):
 - PC: IP `192.168.33.30/24` trên card Ethernet; mạng Ethernet phải là **Private** và cho phép UDP từ
   `192.168.33.180` vào cổng 4096/4098 (DCA1000 trả lời từ cổng nguồn 1024, profile Public chặn).
   Sau khi rút/cắm cáp mạng Windows có thể đưa về Public: `Set-NetConnectionProfile -InterfaceAlias Ethernet -NetworkCategory Private` (Admin).
+
+## Config Verify: radar có thật sự chạy cfg đã gửi không? (`apps\config_check\CfgVerify.bat`)
+
+Bằng chứng lấy từ firmware và từ code của TI, không lấy từ phép tính của radarpipe. Chỉ cần radar cắm USB
+(COM4/COM5), không cần DCA1000. Đóng Recorder, Data Recorder và các tool TI trước khi chạy.
+
+**Bảng "Lệnh PC gửi ↔ phản hồi của mạch"** (tab đầu tiên): nút *Gửi cfg xuống mạch* gửi cfg bằng đúng code của
+Recorder (`RadarCLI.send_config`) và hiện từng lệnh, số byte, câu trả lời của mạch trên COM4 và thời gian. Ô *Gửi lệnh*
+gửi một lệnh tay (`version`, `queryDemoStatus`, ...). Mạch trả lời mọi lệnh: `Done` (nhận), `not recognized`
+(sai tên lệnh), `Error: Invalid usage` (sai số tham số). Giá trị vật lý được kiểm tra khi `sensorStart` cấu hình
+phần RF: nút *Thử tham số sai* gửi frame 0,5 ms (ngắn hơn 12 chirp) và tần số 50 GHz; cả hai được nhận từng dòng
+nhưng `sensorStart` trả `Error -1`, tức là mạch có đọc và kiểm tra con số (đã đo 14/12/2026). Ở 200 frame/s, sau
+`sensorStart` CLI không trả lời nữa vì firmware bận xử lý (~7 ms/frame); dòng ADC vẫn chạy.
+
+1. **Phân tích cfg**: tính từ các con số trong cfg: frame rate (`frameCfg`, trường thứ 5 = chu kỳ ms),
+   thời gian chirp, tốc độ dữ liệu LVDS, và kiểm tra giới hạn chip / SDK (`scripts/cfg_limits.py`).
+2. **So với code TI**: chạy chính hàm `UARTParser.sendCfg` của TI Industrial Visualizer
+   (`C:\ti\radar_toolbox_*\...\common\gui_parser.py`, đọc lúc chạy, không chép) trên cùng file cfg, rồi so từng byte
+   với những gì `RadarCLI.send_config` của radarpipe ghi ra. Với v2, wave_bp và base_line, hai bên giống hệt nhau.
+3. **Gửi cfg + đo trên radar**: gửi bằng `RadarCLI.send_config` (đúng code Recorder dùng), ghi lại câu trả lời
+   của firmware cho từng lệnh, rồi đọc header frame mà MMW Demo 03.06 ghi ra COM5 (921600 baud) mỗi frame,
+   kể cả khi `guiMonitor` tắt hết. Header có `frameNumber` (đếm ngắt frame-start của RF) và `timeCpuCycles`
+   (bộ đếm chu kỳ của R4F 200 MHz). Chu kỳ frame vì thế đo bằng **đồng hồ của chip**. PASS khi lệch khỏi cfg
+   không quá 0,5 %.
+4. **TI Industrial Visualizer**: mở tool của TI (xWR6843, x843 Out of Box Demo, "Start without Send
+   Configuration") để đọc radar mà chương trình vừa cấu hình.
+
+Kết quả lưu ở `verify\<ngày_giờ>_<cfg>\`: `report.txt`, `cli_transcript.txt`, `commands_sent.cfg`, `frames.csv`
+và `uart_data.bin` (dữ liệu thô của COM5).
+
+```
+apps\config_check\CfgVerify.bat --no-window --cfg configs\wave_bp.cfg --seconds 30
+```
 
 ## Reset khi radar / DCA1000 không chạy
 
@@ -479,13 +521,14 @@ huyết áp.** Mã ở `src/radarpipe/recorder/` (plan, store, process, engine, 
 strings). Giao diện tiếng Anh; thêm `--lang vi` để dùng tiếng Việt.
 
 ```powershell
-.\RadarBPRecorder.bat                                   # hoặc bấm đúp file này (radar chạy cấu hình raw-ADC v2)
-.\RadarBPRecorder.bat --lang vi --h10 on                # tiếng Việt, nối đai Polar H10 khi mở cửa sổ
-.\RadarBPRecorder.bat --cfg configs\wave_bp.cfg         # radar chạy cấu hình WaveBP (slope 66.5 MHz/µs)
-.\RadarBPRecorder.bat --replay recordings\sessions\<tên>  # xem lại một buổi đo (theo config_used.cfg của buổi đó)
-.\RadarBPRecorder.bat --plan plan.csv --folder "{date}_{subject}_lan{n}"
-.\RadarBP5min.bat                                       # bản 5 phút: Omron 1 → radar 5 phút → Omron 2 (tiếng Việt)
-.\RadarBPReview.bat                                     # xem lại buổi đo trên một trục thời gian, nhập / sửa số Omron
+.\tools\RadarBPRecorder.bat                                   # hoặc bấm đúp file này (radar chạy cấu hình raw-ADC v2)
+.\tools\RadarBPRecorder.bat --lang vi --h10 on                # tiếng Việt, nối đai Polar H10 khi mở cửa sổ
+.\tools\RadarBPRecorder.bat --cfg configs\wave_bp.cfg         # radar chạy cấu hình WaveBP (slope 66.5 MHz/µs)
+.\tools\RadarBPRecorder.bat --replay recordings\sessions\<tên>  # xem lại một buổi đo (theo config_used.cfg của buổi đó)
+.\tools\RadarBPRecorder.bat --plan plan.csv --folder "{date}_{subject}_lan{n}"
+.\apps\bp_5min\RadarBP5min.bat                                       # bản 5 phút: Omron 1 → radar 5 phút → Omron 2 (tiếng Việt)
+.\apps\bp_9points\RadarB1.bat                                           # đợt 2, Protocol B1: 9 vị trí radar thứ tự ngẫu nhiên (tiếng Việt)
+.\tools\RadarBPReview.bat                                     # xem lại buổi đo trên một trục thời gian, nhập / sửa số Omron
 ```
 
 - **Đo Omron (từ 29/10/2026):** Space lần 1 = lúc bấm START trên Omron (`cuff_start`), Space lần 2 = lúc
@@ -498,12 +541,21 @@ strings). Giao diện tiếng Anh; thêm `--lang vi` để dùng tiếng Việt.
   lần đo chưa có số thì chương trình hỏi lại; số nhập sau được trong RadarBPReview. Cột `note` có `radar_hr=..`
   (nhịp tim radar lúc Omron có số). `meta.json`: `operator`, `omron_entry`, `omron_guard_s`. Cách cũ (gõ số ngay
   ở Space lần 2, radar chờ Space): `--omron-now`.
-- **Bản 5 phút** (`RadarBP5min.bat` = `--builtin 5min --lang vi`, protocol `omron_radar5min_v1`): kiểm tra vị trí
+- **Bản 5 phút** (`apps\bp_5min\RadarBP5min.bat` = `--builtin 5min --lang vi`, protocol `omron_radar5min_v1`): kiểm tra vị trí
   → Omron 1 → radar 5 phút → Omron 2. Không có bước nghỉ trước Omron 1. Ô "Người thu dữ liệu" ở trang thiết lập
   (nhớ tên lần trước; `--operator`) được ghi vào `session.json` và `meta.json`.
   Lưu ý cho `make_labels.py`: điểm giữa đoạn radar 5 phút cách thời điểm số đo của Omron 1 khoảng 175 s và của
   Omron 2 khoảng 170 s + thời gian chờ trước khi bấm START lần 2; `MAX_GAP_S` = 180 s, nên bấm START cho Omron 2
   trong vòng 10 giây sau khi radar dừng, nếu không đoạn radar chỉ còn nhãn một phía (tier B).
+- **Protocol B1, đợt 2** (`apps\bp_9points\RadarB1.bat` = `--builtin b1 --lang vi --out recordings/b1`, protocol
+  `b1_nine_positions_v1`, báo cáo 23/11/2026): 9 vị trí radar X = 47.5 / 50 / 52.5 cm × Y = −5 / 0 / +5 cm
+  (`plan.B1_POINTS`, Y dương = bên phải người được đo). Bấm Start là bốc thứ tự ngẫu nhiên của 9 vị trí
+  (`plan.b1_order(seed)`; `meta.json` → `b1`: `seed`, `order`, `points_cm`). Không có bước nghỉ, không có kiểm tra
+  vị trí. Mỗi vị trí: bước "Omron k" hiện lưới 9 điểm (đỏ: vị trí cần thu, xám: đã thu, trắng: chưa thu) → đặt radar
+  lên điểm đỏ → Omron như bản 5 phút (Space, Space, radar tự chạy 5 s sau) → "Radar k · P<i>" 4 phút
+  (`plan.B1_RADAR_S`). Sau vị trí thứ 9 là Omron 10: tổng 10 lần đo Omron, 19 bước. Danh sách kế hoạch bên trái chỉ
+  hiện vị trí khi tới lượt (P? trước đó). Thời gian dời radar nằm giữa radar k và Omron k+1: dời nhanh (dưới ~40 s)
+  để nhãn "sau" của đoạn radar k còn trong `MAX_GAP_S` = 180 s của `make_labels.py`.
 - **RadarBPReview** (`radarpipe review`, `recorder/review.py`, `recorder/timeline.py`): danh sách buổi đo (buổi
   còn thiếu số Omron tô cam), thông tin người được đo / người thu / cấu hình / khung mất / H10, bảng các lần đo
   Omron (START, có số, thời điểm số đo = lúc có số − max(Space→Space, 40 s)/2 như `make_labels.py`, SYS / DIA /

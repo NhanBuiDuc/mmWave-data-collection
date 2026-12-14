@@ -8,7 +8,6 @@ rem                                                     'Connect + check H10'). 
 rem                                                     with the PC clock the radar frames carry; it is the belt's heart rate,
 rem                                                     not the radar's. Bluetooth must be on. Nothing waits for the belt.
 rem Close Radar BP Recorder and every other program that talks to the radar first (same COM port, same UDP ports).
-cd /d "%~dp0"
-set PYTHONPATH=src
-"D:\miniconda\envs\ncs2\python.exe" -X utf8 -m radarpipe datarec %*
+call "%~dp0..\apps\_env.bat"
+"%RADAR_PY%" -X utf8 -m radarpipe datarec %*
 if errorlevel 1 pause

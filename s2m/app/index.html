@@ -1,0 +1,401 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Radar BP Walkthrough</title>
+<style>
+  :root {
+    --bg: #fcfcfb; --panel: #f3f2ef; --line: #dddcd6; --ink: #0b0b0b; --ink2: #52514e; --muted: #8f8e86;
+    --accent: #2a78d6; --warn: #c98500;
+    --t-conv: #2a78d6; --t-pool: #1baf7a; --t-lin: #eb6834; --t-att: #6250d6; --t-in: #eda100; --t-other: #8f8e86;
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #1a1a19; --panel: #222220; --line: #3a3a37; --ink: #f0efec; --ink2: #c3c2b7; --muted: #8f8e86;
+      --accent: #3987e5; --warn: #c98500;
+      --t-conv: #3987e5; --t-pool: #199e70; --t-lin: #d95926; --t-att: #9085e9; --t-in: #c98500; --t-other: #8f8e86;
+      color-scheme: dark;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #1a1a19; --panel: #222220; --line: #3a3a37; --ink: #f0efec; --ink2: #c3c2b7; --muted: #8f8e86;
+    --accent: #3987e5; --t-conv: #3987e5; --t-pool: #199e70; --t-lin: #d95926; --t-att: #9085e9; --t-in: #c98500;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 system-ui, "Segoe UI", sans-serif; }
+  header { display: flex; flex-wrap: wrap; gap: 8px 24px; align-items: baseline; padding: 14px 20px; border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 19px; margin: 0; }
+  header .meta { color: var(--ink2); font-size: 13px; }
+  nav { display: flex; gap: 4px; padding: 8px 20px 0; border-bottom: 1px solid var(--line); }
+  nav button { background: none; border: 0; border-bottom: 2px solid transparent; padding: 8px 14px; color: var(--ink2); font: inherit; cursor: pointer; }
+  nav button.on { color: var(--ink); border-bottom-color: var(--accent); font-weight: 600; }
+  main { padding: 16px 20px 32px; }
+  .tab { display: none; } .tab.on { display: block; }
+  .steps { display: grid; grid-template-columns: 290px minmax(0, 1fr); gap: 20px; }
+  .list { display: flex; flex-direction: column; gap: 2px; max-height: calc(100vh - 170px); overflow: auto; }
+  .list button { display: grid; grid-template-columns: 30px 1fr; text-align: left; background: none; border: 0; border-radius: 8px;
+                 padding: 7px 8px; color: var(--ink2); font: inherit; font-size: 14px; cursor: pointer; }
+  .list button:hover { background: var(--panel); }
+  .list button.on { background: var(--panel); color: var(--ink); font-weight: 600; }
+  .list .n { color: var(--muted); font-variant-numeric: tabular-nums; }
+  .player video { width: 100%; max-width: 1280px; aspect-ratio: 16 / 9; background: #000; border-radius: 10px; display: block; }
+  .bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 10px 0; }
+  .bar button { border: 1px solid var(--line); background: var(--panel); color: var(--ink); border-radius: 8px; padding: 6px 14px; font: inherit; cursor: pointer; }
+  .bar label { color: var(--ink2); font-size: 14px; }
+  h2 { font-size: 20px; margin: 6px 0 4px; }
+  .sec { color: var(--muted); font-size: 13px; }
+  .desc { max-width: 80ch; color: var(--ink2); }
+  .chip { display: inline-block; font-family: ui-monospace, Consolas, monospace; font-size: 13px; background: var(--panel);
+          border: 1px solid var(--line); border-radius: 6px; padding: 2px 8px; color: var(--ink); }
+  .three { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 20px; }
+  .steps > *, .three > * { min-width: 0; }
+  #stage canvas { position: absolute; inset: 0; }
+  #net-list button { display: block; width: 100%; text-align: left; background: none; border: 0; border-radius: 8px; padding: 8px; color: var(--ink2); font: inherit; font-size: 14px; cursor: pointer; }
+  #net-list button.on { background: var(--panel); color: var(--ink); font-weight: 600; }
+  #net-list small { display: block; color: var(--muted); font-weight: 400; }
+  #stage { position: relative; height: calc(100vh - 190px); min-height: 420px; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--panel); }
+  #tip { position: absolute; pointer-events: none; background: var(--bg); color: var(--ink); border: 1px solid var(--line); border-radius: 8px;
+         padding: 6px 10px; font-size: 13px; display: none; white-space: nowrap; box-shadow: 0 2px 10px rgba(0,0,0,.2); }
+  #legend { position: absolute; left: 12px; bottom: 10px; display: flex; flex-wrap: wrap; gap: 10px; font-size: 12px; color: var(--ink2); }
+  #legend i { display: inline-block; width: 11px; height: 11px; border-radius: 3px; margin-right: 4px; vertical-align: -1px; }
+  #netinfo { position: absolute; left: 12px; top: 10px; font-size: 13px; color: var(--ink2); max-width: 60%; }
+  #netinfo b { color: var(--ink); font-size: 15px; }
+  #nolib { padding: 20px; color: var(--ink2); display: none; }
+  table { border-collapse: collapse; font-size: 14px; margin: 8px 0 20px; }
+  th, td { border-bottom: 1px solid var(--line); padding: 6px 12px; text-align: left; }
+  th { color: var(--ink2); font-weight: 600; }
+  td.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .note { color: var(--ink2); max-width: 90ch; font-size: 14px; }
+  @media (max-width: 900px) {
+    .steps, .three { grid-template-columns: 1fr; }
+    .list { flex-direction: row; overflow-x: auto; max-height: none; }
+    .list button { min-width: 170px; }
+    main, header, nav { padding-left: 16px; padding-right: 16px; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>Radar blood pressure — from raw data to the model</h1>
+  <span class="meta" id="meta">loading…</span>
+</header>
+<nav>
+  <button class="on" data-tab="t-steps">Steps</button>
+  <button data-tab="t-3d">3D models</button>
+  <button data-tab="t-check">Checks &amp; results</button>
+</nav>
+<main>
+  <section class="tab on" id="t-steps">
+    <div class="steps">
+      <div class="list" id="step-list"></div>
+      <div class="player">
+        <video id="vid" controls playsinline preload="metadata"></video>
+        <div class="bar">
+          <button id="prev">◀ Previous</button>
+          <button id="next">Next ▶</button>
+          <label><input type="checkbox" id="auto" checked> play the next step automatically</label>
+        </div>
+        <h2 id="s-title"></h2>
+        <div class="sec" id="s-sec"></div>
+        <p class="desc" id="s-desc"></p>
+        <p>Data after this step: <span class="chip" id="s-shape"></span></p>
+      </div>
+    </div>
+  </section>
+
+  <section class="tab" id="t-3d">
+    <div class="three">
+      <div id="net-list"></div>
+      <div>
+        <div id="stage">
+          <div id="netinfo"></div>
+          <div id="legend">
+            <span><i style="background:var(--t-in)"></i>input</span>
+            <span><i style="background:var(--t-conv)"></i>convolution</span>
+            <span><i style="background:var(--t-pool)"></i>pooling</span>
+            <span><i style="background:var(--t-lin)"></i>dense / linear</span>
+            <span><i style="background:var(--t-att)"></i>attention block</span>
+          </div>
+          <div id="tip"></div>
+          <div id="nolib">The 3D view needs internet access once to load three.js from cdn.jsdelivr.net.</div>
+        </div>
+        <p class="note">Each box is the output of one layer for <b>one member</b> of the 12-member network (one input row). Box sides grow with
+          the log of the tensor size: width = last axis, height = second-to-last axis, depth = channels. Drag to rotate, scroll to zoom,
+          hover a box to see its exact shape. Side lanes are parallel input streams.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="tab" id="t-check">
+    <h2>Result</h2>
+    <div id="res"></div>
+    <h2>Own code vs deployed code</h2>
+    <p class="note">Steps A.2–A.10 are written again in <code>s2m/frontend.py</code> from the README formulas and compared with the deployed
+      <code>fivemin</code> front end on the same frames.</p>
+    <div id="checks"></div>
+    <h2>All 9 points of the session</h2>
+    <div id="points"></div>
+  </section>
+</main>
+
+<script>
+  document.write(`<script src="../out/latest.js"><\/script>`);
+</script>
+<script>
+  const RUN = new URLSearchParams(location.search).get("run") || window.LATEST_RUN || "20261125_Ha_lan1_P5";
+  document.write(`<script src="../out/${RUN}/trace.js"><\/script>`);
+</script>
+<script>
+const STEPS = [
+  ["Raw bytes → complex samples", "README A.2", "The radar file is a long list of 16-bit numbers. Every pair of numbers is one complex sample (real + imaginary). 256 samples make one chirp.", "(frames, 4, 3, 4, 256) complex"],
+  ["How one frame is organised", "README A.3", "One frame = 4 loops × 3 transmitters × 4 receivers × 256 samples. Frames repeat 200 times per second, so chest motion appears from frame to frame. 3 TX × 4 RX = 12 virtual channels.", "(4, 3, 4, 256) per frame"],
+  ["Lost frames", "README A.4", "Frames should arrive every 5 ms. Frames reported as incomplete are marked and later filled by straight-line interpolation.", "invalid mask (frames,)"],
+  ["Range FFT: from samples to distance", "README A.5", "An FFT over the 256 samples of each chirp gives reflection strength versus distance. The 4 loops are averaged. Only the first ~1 m is kept.", "(frames, 12, 42) complex"],
+  ["Gain correction for near distances", "README A.6", "A hardware filter weakens reflections close to the radar. Each distance is multiplied back up by the known loss. Only the level changes, not the motion.", "same shape"],
+  ["Nine readings at slightly shifted distances", "README A.7", "The chest rarely sits exactly on a distance bin, so the profile is read 9 times, shifted by up to ±2.3 cm. Results are later averaged over readings.", "9 × (frames, 12, 18) complex"],
+  ["10-second windows", "README A.8", "The data are cut into 10-second windows. The still part (furniture, the body at rest) is removed so only breathing and heartbeat motion remain.", "(2000, 12, 18) complex per window"],
+  ["Spectrum maps", "README A.9", "For each distance, the power at each frequency is measured and grouped into 40 cells from 0.1 to 50 Hz. This gives a distance × frequency map per channel.", "(12, 18, 40) per window"],
+  ["Finding the chest", "README A.10", "The chest is the distance with the strongest breathing. A few distance bins just behind it are kept for the models, plus two position channels.", "SBP (14, 9, 40) · DBP (12+, 5, 40)"],
+  ["Extra DBP feature maps", "README A.11", "Four extra maps help the DBP models: average beat shape, how each distance moves with the chest, with its neighbour, and high-frequency noise.", "(3 or 12, 18, 40) each"],
+  ["Finding individual heartbeats", "README A.12", "The phase is turned into chest displacement. The beat period is found by comparing the signal with a delayed copy of itself; each beat is cut out and resampled to 64 points.", "tokens (24, 48, 2, 64)"],
+  ["Possible chest positions", "README A.13", "The beat models try up to 3 possible chest positions, weighted by breathing power, and mix their answers.", "up to 3 candidates per window"],
+  ["The final model inputs", "README B.4–B.7", "Map models get a 3-D block (channels × distance bins × frequency cells); beat models get a 4-D block (beats × channels × 2 bands × 64 points). All inputs are standardised.", "see the 3D models tab"],
+  ["Inside one model", "README D.2", "Convolutions find patterns, down-sampling shrinks the maps, pooling makes a vector and dense layers give one number per member.", "(rows, 12 members, 2)"],
+  ["From model outputs to SBP / DBP", "README D.6–D.9", "Map models and beat models are combined with fixed weights around the training mean. The same steps were run on all 9 radar positions of the session.", "SBP, DBP (mmHg)"],
+];
+const T = window.TRACE || null;
+const vdir = `../out/${RUN}/videos/`;
+let cur = 0;
+
+function el(t, a = {}, ...kids) { const e = document.createElement(t); Object.assign(e, a); kids.forEach(k => e.append(k)); return e; }
+
+// ---------------------------------------------------------------- tabs
+document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
+  document.querySelectorAll("nav button").forEach(x => x.classList.toggle("on", x === b));
+  document.querySelectorAll(".tab").forEach(x => x.classList.toggle("on", x.id === b.dataset.tab));
+  if (b.dataset.tab === "t-3d" && window.start3d) window.start3d();
+  try { localStorage.setItem("s2m-tab", b.dataset.tab); } catch (e) {}
+});
+
+// ---------------------------------------------------------------- steps
+const list = document.getElementById("step-list");
+STEPS.forEach((s, i) => {
+  const b = el("button", { onclick: () => show(i, true) }, el("span", { className: "n", textContent: String(i + 1) }), el("span", { textContent: s[0] }));
+  list.append(b);
+});
+const vid = document.getElementById("vid");
+function show(i, play) {
+  cur = (i + STEPS.length) % STEPS.length;
+  const s = STEPS[cur], n = String(cur + 1).padStart(2, "0");
+  [...list.children].forEach((b, k) => b.classList.toggle("on", k === cur));
+  vid.src = `${vdir}step${n}.mp4`;
+  vid.poster = `${vdir}step${n}.png`;
+  document.getElementById("s-title").textContent = `Step ${cur + 1}. ${s[0]}`;
+  document.getElementById("s-sec").textContent = s[1];
+  document.getElementById("s-desc").textContent = s[2];
+  document.getElementById("s-shape").textContent = s[3];
+  if (play) vid.play().catch(() => {});
+  try { localStorage.setItem("s2m-step", cur); } catch (e) {}
+}
+document.getElementById("prev").onclick = () => show(cur - 1, true);
+document.getElementById("next").onclick = () => show(cur + 1, true);
+vid.addEventListener("ended", () => { if (document.getElementById("auto").checked && cur < STEPS.length - 1) show(cur + 1, true); });
+let s0 = 0; try { s0 = +localStorage.getItem("s2m-step") || 0; } catch (e) {}
+show(s0, false);
+
+// ---------------------------------------------------------------- header, checks, points
+function fmt(v, d = 1) { return typeof v === "number" ? v.toFixed(d) : String(v); }
+if (!T) {
+  document.getElementById("meta").textContent = `No data for run "${RUN}": run python -m s2m.pipeline first.`;
+} else {
+  const R = T.result;
+  document.getElementById("meta").textContent =
+    `${T.session} · point ${T.point} · ${T.L} s window · model v8.2 · radar ${fmt(R.sbp, 0)}/${fmt(R.dbp, 0)} vs cuff ${fmt(R.omron.sbp, 0)}/${fmt(R.omron.dbp, 0)} mmHg`;
+  const tbl = (head, rows) => { const t = el("table"); t.append(el("tr", {}, ...head.map(h => el("th", { textContent: h }))));
+    rows.forEach(r => t.append(el("tr", {}, ...r.map((c, j) => el("td", { textContent: c, className: j && /^[-+0-9.]/.test(c) ? "num" : "" })))));
+    return t; };
+  document.getElementById("res").append(tbl(["", "SBP", "DBP"], [
+    ["radar (deployed v8.2)", fmt(R.sbp), fmt(R.dbp)], ["Omron (mean of before / after)", fmt(R.omron.sbp), fmt(R.omron.dbp)],
+    ["training mean (cen)", fmt(R.cen.sbp), fmt(R.cen.dbp)]]));
+  const C = T.checks;
+  document.getElementById("checks").append(tbl(["what", "max |own − deployed|"], [
+    ["range grid 512", fmt(C.grids_rF512_max_abs_diff, 3)], ["range grid 1024", fmt(C.grids_rQ_max_abs_diff, 3)],
+    ["range grid 2048", fmt(C.grids_rE_max_abs_diff, 3)], ["DBP map m40", fmt(C.m40_max_abs_diff, 3)],
+    ["noise map hf", fmt(C.hf_max_abs_diff, 3)], ["SBP map sbp_c40", fmt(C.sbp_c40_max_abs_diff, 3)],
+    ["beat tokens (deployed functions)", fmt(C.beat_tokens_max_abs_diff, 3)]]));
+  if (T.points) {
+    const P = T.points;
+    const mae = k => (P.reduce((a, p) => a + Math.abs(p[k] - p[k + "_ref"]), 0) / P.length).toFixed(1);
+    document.getElementById("points").append(tbl(["point", "distance (cm)", "left/right (cm)", "radar SBP", "cuff SBP", "radar DBP", "cuff DBP"],
+      P.map(p => [p.point, fmt(p.x_cm), fmt(p.y_cm), fmt(p.sbp), fmt(p.sbp_ref), fmt(p.dbp), fmt(p.dbp_ref)])
+       .concat([["mean |error|", "", "", mae("sbp"), "", mae("dbp"), ""]])));
+  }
+}
+let tab0 = null; try { tab0 = localStorage.getItem("s2m-tab"); } catch (e) {}
+if (tab0) { const b = document.querySelector(`nav button[data-tab="${tab0}"]`); if (b) b.click(); }
+</script>
+
+<script type="importmap">
+{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+               "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/" } }
+</script>
+<script type="module">
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+
+const T = window.TRACE;
+const NETS = {
+  XSxikdO_sbp: "SBP map CNN (+ distillation)", PSxikdO_sbp: "SBP map CNN, 10 s (+ prototypes)", PSxi_sbp: "SBP map CNN, 20/30 s (+ prototypes)",
+  BSXaDHn_dbp: "DBP multi-stream CNN", NXa2n_dbp: "DBP CNN with learned bin selector", BSXaHA_dbp: "DBP multi-stream CNN (summed coherency)",
+  RBSt_Laug_sbp: "SBP beat Transformer, 10 s", RBS20t_sbp: "SBP beat Transformer, 20 s", RBNdm_dbp: "DBP beat Transformer, 10 s",
+};
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const KEEP = new Set(["Conv2d", "Conv1d", "MaxPool2d", "Pool", "GLinear", "Sub", "LSel", "GLN"]);
+
+function layersOf(key) {
+  const L = T.models[key].layers;
+  return L.filter(l => KEEP.has(l.type) && !/^subs\.\d+\./.test(l.name) && !/^lsel\./.test(l.name) && !/^me\.se/.test(l.name) && l.name !== "hln"
+                     && !(l.type === "GLN" && l.name !== "eln"));
+}
+function lane(name) {                 // parallel streams: f2s.k / stems.k / spj.k -> lane k + 1
+  const m = name.match(/^(f2s|stems|spj)\.(\d+)/);
+  return m ? +m[2] + 1 : 0;
+}
+function perMember(l) {               // drop batch; drop the member axis or split member-major channels
+  let d = l.out.slice(1);
+  if (d[0] === 12 && d.length >= 2) d = d.slice(1);
+  else if (/Conv|MaxPool/.test(l.type) && d[0] % 12 === 0) d = [d[0] / 12, ...d.slice(1)];
+  return d.filter(v => v > 0);
+}
+const S = v => 0.25 + 0.42 * Math.log2(Math.max(v, 1) + 1);
+function boxDims(d) {
+  const w = d[d.length - 1] || 1, h = d.length >= 2 ? d[d.length - 2] : 1;
+  const c = d.slice(0, Math.max(0, d.length - 2)).reduce((a, b) => a * b, 1);
+  return [S(w), S(h), S(c)];
+}
+function colorOf(t) {
+  if (t === "input") return css("--t-in");
+  if (/Conv/.test(t)) return css("--t-conv");
+  if (/Pool/.test(t)) return css("--t-pool");
+  if (t === "Sub") return css("--t-att");
+  if (t === "GLinear" || t === "LSel") return css("--t-lin");
+  return css("--t-other");
+}
+const NICE = { Conv2d: "convolution 2-D", Conv1d: "convolution 1-D", MaxPool2d: "max-pool", Pool: "mean ‖ max pooling", GLinear: "grouped linear (12 members)",
+               Sub: "attention sub-layer", LSel: "learned bin selector", GLN: "layer norm" };
+
+let renderer, scene, camera, controls, group, started = false, hover = [];
+function label(text, color) {                 // text sprite (canvas texture), ~0.45 units tall
+  const c = document.createElement("canvas"), g = c.getContext("2d"), f = 44;
+  g.font = `${f}px ui-monospace, Consolas, monospace`;
+  c.width = Math.ceil(g.measureText(text).width) + 16; c.height = f + 16;
+  g.font = `${f}px ui-monospace, Consolas, monospace`; g.fillStyle = color; g.textBaseline = "middle"; g.fillText(text, 8, c.height / 2);
+  const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false }));
+  s.scale.set(0.45 * c.width / c.height, 0.45, 1);
+  return s;
+}
+const stage = document.getElementById("stage"), tip = document.getElementById("tip");
+
+function build(key) {
+  if (group) scene.remove(group);
+  group = new THREE.Group();
+  hover = [];
+  const M = T.models[key];
+  const ins = M.input_shapes || {};
+  const inShape = ins.z || ins.W;
+  const items = [];
+  if (inShape) items.push({ name: "input", type: "input", d: inShape.slice(1), full: inShape, lane: 0 });
+  layersOf(key).forEach(l => items.push({ name: l.name, type: l.type, d: perMember(l), full: l.out, lane: lane(l.name), params: l.params }));
+  const x = {};                       // running x per lane
+  let maxX = 0, afterInput = 0;
+  const gap = 1.1;
+  items.forEach(it => {
+    const [w, h, c] = boxDims(it.d);
+    const ln = it.lane;
+    let start;
+    if (ln > 0) start = x[ln] ?? afterInput;                                  // side lanes begin after the input
+    else start = Math.max(x[0] ?? 0, ...Object.entries(x).filter(([k]) => +k > 0).map(([, v]) => v));   // lanes merge
+    const geo = new THREE.BoxGeometry(c, h, w);
+    const col = new THREE.Color(colorOf(it.type));
+    const mat = new THREE.MeshStandardMaterial({ color: col, transparent: true, opacity: 0.82, roughness: 0.6 });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.set(start + c / 2, h / 2, -ln * 7);
+    mesh.add(new THREE.LineSegments(new THREE.EdgesGeometry(geo), new THREE.LineBasicMaterial({ color: css("--ink"), transparent: true, opacity: 0.35 })));
+    mesh.userData = it;
+    group.add(mesh);
+    hover.push(mesh);
+    const lb = label(it.type === "input" ? `input (${it.d.join("×")})` : it.d.join("×"), css("--ink2"));
+    lb.position.set(start + c / 2, -0.45 - (items.indexOf(it) % 2) * 0.5, -ln * 7 + w / 2);
+    group.add(lb);
+    x[ln] = start + c + gap;
+    if (it.type === "input") afterInput = x[ln];
+    maxX = Math.max(maxX, x[ln]);
+  });
+  // centre
+  const bb = new THREE.Box3().setFromObject(group);
+  const ctr = bb.getCenter(new THREE.Vector3());
+  group.position.sub(ctr);
+  scene.add(group);
+  const size = bb.getSize(new THREE.Vector3()).length();
+  camera.position.set(size * 0.25, size * 0.55, size * 0.95);
+  controls.target.set(0, 0, 0);
+  controls.update();
+  const lanes = new Set(items.map(i => i.lane)).size;
+  document.getElementById("netinfo").innerHTML =
+    `<b>${key}</b> — ${NETS[key]}<br>${(M.params / 1e6).toFixed(2)} M parameters for 12 members · input ${inShape ? "(" + inShape.join(", ") + ")" : "—"}` +
+    (lanes > 1 ? ` · ${lanes} lanes` : "");
+}
+
+window.start3d = function () {
+  if (started || !T) return;
+  started = true;
+  renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  stage.append(renderer.domElement);
+  scene = new THREE.Scene();
+  camera = new THREE.PerspectiveCamera(45, 1, 0.1, 2000);
+  scene.add(new THREE.AmbientLight(0xffffff, 0.75));
+  const dl = new THREE.DirectionalLight(0xffffff, 1.1); dl.position.set(5, 10, 7); scene.add(dl);
+  controls = new OrbitControls(camera, renderer.domElement);
+  controls.enableDamping = true;
+  controls.autoRotate = true; controls.autoRotateSpeed = 0.6;
+  renderer.domElement.addEventListener("pointerdown", () => controls.autoRotate = false);
+  const resize = () => { const r = stage.getBoundingClientRect(); renderer.setSize(r.width, r.height); camera.aspect = r.width / r.height; camera.updateProjectionMatrix(); };
+  new ResizeObserver(resize).observe(stage); resize();
+  const ray = new THREE.Raycaster(), p = new THREE.Vector2();
+  renderer.domElement.addEventListener("pointermove", e => {
+    const r = renderer.domElement.getBoundingClientRect();
+    p.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+    ray.setFromCamera(p, camera);
+    const hit = ray.intersectObjects(hover, false)[0];
+    hover.forEach(m => m.material.emissive?.setHex(0));
+    if (hit) {
+      const u = hit.object.userData;
+      hit.object.material.emissive.setHex(0x333333);
+      tip.style.display = "block";
+      tip.style.left = (e.clientX - r.left + 14) + "px"; tip.style.top = (e.clientY - r.top + 10) + "px";
+      tip.innerHTML = `<b>${u.name}</b> · ${NICE[u.type] || u.type}<br>full output (${u.full.join(", ")})<br>one member (${u.d.join(", ")})` +
+                      (u.params ? `<br>${u.params.toLocaleString()} parameters` : "");
+    } else tip.style.display = "none";
+  });
+  const nl = document.getElementById("net-list");
+  Object.keys(NETS).filter(k => T.models[k]).forEach((k, i) => {
+    const b = document.createElement("button");
+    b.innerHTML = `${k}<small>${NETS[k]}</small>`;
+    b.onclick = () => { [...nl.children].forEach(x => x.classList.toggle("on", x === b)); build(k); };
+    nl.append(b);
+    if (i === 0) b.click();
+  });
+  renderer.setAnimationLoop(() => { controls.update(); renderer.render(scene, camera); });
+};
+if (document.getElementById("t-3d").classList.contains("on")) window.start3d();
+</script>
+<script>
+  setTimeout(() => { if (!window.start3d) { const n = document.getElementById("nolib"); if (n) n.style.display = "block"; } }, 4000);
+</script>
+</body>
+</html>

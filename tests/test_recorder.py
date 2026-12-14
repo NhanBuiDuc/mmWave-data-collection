@@ -37,7 +37,7 @@ from radarpipe.config import RadarConfig
 from radarpipe.io.diagnostics import CheckResult
 from radarpipe.live.stream import Frame
 from radarpipe.recorder import load_session, plan as P, qc as Q, settings as S, system
-from radarpipe.recorder.app import CFG_CHECK, STREAM_CHECK, RecorderWindow, _number
+from radarpipe.recorder.app import CFG_CHECK, STREAM_CHECK, PointGrid, RecorderWindow, _number
 from radarpipe.recorder.engine import Engine, FileSource
 from radarpipe.recorder.process import VIEWS, Processor
 from radarpipe.recorder.store import QC_COLUMNS, SessionStore, config_sha256, folder_name, recorder_version
@@ -437,6 +437,42 @@ class PlanTest(unittest.TestCase):
         run.space(20)
         self.assertEqual(run.phase, P.ENTRY)
 
+    def test_b1_records_the_nine_positions_in_an_order_drawn_for_each_participant(self):
+        order = P.b1_order(12345)
+        self.assertEqual(sorted(order), sorted(P.B1_POINTS))                     # every position exactly once
+        self.assertEqual(order, P.b1_order(12345))                               # the seed in meta.json makes it again
+        self.assertGreater(len({tuple(P.b1_order(seed)) for seed in range(20)}), 1)
+        steps = P.builtin_plan("b1", texts("vi"), position=True, order=order)    # never with the set-up check
+        self.assertEqual([s.type for s in steps], [P.CUFF, P.RADAR] * 9 + [P.CUFF])
+        self.assertEqual([s.name for s in steps[:2]] + [steps[-1].name], ["Omron 1", f"Radar 1 · {order[0]}", "Omron 10"])
+        self.assertEqual([P.b1_point(s) for s in steps if s.type == P.RADAR], order)
+        self.assertEqual({s.duration_s for s in steps if s.type == P.RADAR}, {P.B1_RADAR_S})
+        self.assertEqual(P.B1_RADAR_S, 240)
+        self.assertIn(order[0], steps[0].prompt)                                 # the Omron step says where the radar goes
+        self.assertEqual(P.b1_point(steps[0]), "")
+        self.assertEqual(P.protocol("b1"), "b1_nine_positions_v1")
+        self.assertEqual([P.b1_point(s) for s in P.builtin_plan("b1", texts("en")) if s.type == P.RADAR], list(P.B1_POINTS))
+        log = Log()                                                              # Omron as in the 5-minute plan, at every position
+        run = P.PlanRunner(steps, FPS, log, entry_later=True)
+        run.start(0)
+        frame = 0
+        for k, point in enumerate(order, 1):
+            run.space(frame + FPS)                                               # START pressed on the Omron
+            frame += 40 * FPS
+            run.space(frame)                                                     # its numbers: on paper
+            self.assertEqual((run.step.name, run.phase), (f"Radar {k} · {point}", P.COUNT))   # no Space for the radar
+            while run.step.type == P.RADAR:
+                frame += 7
+                run.tick(frame)
+        self.assertEqual((run.step.name, run.phase), ("Omron 10", P.WAIT))
+        run.space(frame + FPS)
+        run.space(frame + 40 * FPS)
+        self.assertEqual(run.phase, P.DONE)
+        self.assertEqual([r["name"] for r in log.readings], [f"Omron {k}" for k in range(1, 11)])
+        radar = [row for row in log.steps if row["type"] == P.RADAR]
+        self.assertEqual([row["frame_end"] - row["frame_start"] for row in radar], [240 * FPS] * 9)
+        self.assertEqual(log.frames("record_start")[0], 40 * FPS + int(P.CUFF_GUARD_S * FPS))
+
     def test_the_numbers_on_paper_are_put_into_the_rows_after_the_session(self):
         with tempfile.TemporaryDirectory() as tmp:
             steps = P.builtin_plan("5min", texts("en"))
@@ -463,7 +499,7 @@ class PlanTest(unittest.TestCase):
             self.assertFalse((store.path / "bp_readings.csv.tmp").exists())
 
     def test_the_plan_with_c1_and_c2_is_the_first_one_and_the_older_plans_are_as_they_were(self):
-        self.assertEqual(P.BUILTIN_PLANS, ("calib", "step", "rest", "handgrip", "5min"))      # the first is what the window offers
+        self.assertEqual(P.BUILTIN_PLANS, ("calib", "step", "rest", "handgrip", "5min", "b1"))      # the first is what the window offers
         self.assertEqual(P.BUILTIN_PLANS, cli.BUILTIN_PLAN_NAMES)
         en, vi = P.builtin_plan("calib", texts("en")), P.builtin_plan("calib", texts("vi"))
         self.assertEqual([s.name for s in en],
@@ -1120,6 +1156,68 @@ class WindowTest(unittest.TestCase):
             finally:
                 window.close()
 
+
+    def test_b1_shows_the_nine_positions_one_at_a_time(self):
+        def names():
+            return [window.plan_list.topLevelItem(i).text(0) for i in range(window.plan_list.topLevelItemCount())]
+
+        def colour(grid, point):
+            # the colour painted inside the circle of `point`, beside its number
+            image, (w, h) = grid.grab().toImage(), (grid.width(), grid.height())
+            row, column = divmod(list(P.B1_POINTS).index(point), 3)
+            cw, rh = 0.76 * w / 3, 0.54 * h / 3
+            radius = 0.3 * min(cw, rh)
+            return image.pixelColor(int(0.2 * w + (column + 0.5) * cw - 0.65 * radius),
+                                    int(0.33 * h + (row + 0.5) * rh + 0.6 * radius)).name()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            frames = chest_frames(RadarConfig.from_file(CFG), 0, 2 * FPS)
+            window = RecorderWindow(recorder_args(Path(tmp), "--builtin", "b1", "--lang", "vi", "--no-live-qc"),
+                                    confirm=lambda question: True, source=lambda cfg: ListSource(cfg, frames, loop=True))
+            window.show()
+            try:
+                self.assertEqual(len(names()), 19)
+                self.assertTrue(all("· P?" in name for name in names()[1::2]))   # before Start no position is known
+                self.assertFalse(any(grid.isVisible() for grid in window.b1_grids))
+                window.fields["subject"].setText("S090")
+                window.start()
+                self.assertTrue(wait_until(lambda: window.mode == "running" and window.runner.step is not None))
+                b1 = window.store.meta["b1"]
+                order = b1["order"]
+                self.assertEqual((sorted(order), P.b1_order(b1["seed"])), (sorted(P.B1_POINTS), order))
+                self.assertEqual(b1["points_cm"]["P7"], {"x": 52.5, "y": -5.0})
+                radar_grid, cuff_grid = window.b1_grids
+                self.assertEqual((window.runner.step.name, cuff_grid.now, cuff_grid.done), ("Omron 1", order[0], set()))
+                self.assertTrue(cuff_grid.isVisible())
+                self.assertIn(order[0], window.l_cprompt.text())                # put the radar on it, then START
+                self.assertEqual((colour(cuff_grid, order[0]), colour(cuff_grid, order[1])), (PointGrid.NOW, PointGrid.TODO))
+                self.assertIn(order[0], names()[1])                              # the position of this turn only
+                self.assertIn("· P?", names()[3])
+                QtTest.QTest.keyClick(window, QtCore.Qt.Key_Space)               # START pressed on the Omron
+                QtTest.QTest.keyClick(window, QtCore.Qt.Key_Space)               # its numbers: the radar starts 5 s later
+                self.assertEqual((window.runner.step.name, window.runner.phase), (f"Radar 1 · {order[0]}", P.COUNT))
+                self.assertEqual(window.stack.currentIndex(), 2)
+                self.assertTrue(radar_grid.isVisible())
+                self.assertEqual(radar_grid.now, order[0])
+                frame = window.engine.frame_now()                                # the 4 minutes, on the plan's frame clock
+                window.runner.tick(frame + 6 * FPS)
+                window.runner.tick(frame + (6 + P.B1_RADAR_S) * FPS)
+                window._refresh(frame + (6 + P.B1_RADAR_S) * FPS)
+                self.assertEqual((window.runner.step.name, cuff_grid.now, cuff_grid.done), ("Omron 2", order[1], {order[0]}))
+                self.assertEqual((colour(cuff_grid, order[0]), colour(cuff_grid, order[1]), colour(cuff_grid, order[2])),
+                                 (PointGrid.DONE, PointGrid.NOW, PointGrid.TODO))
+                self.assertIn(order[0], names()[1])
+                self.assertIn(order[1], names()[3])
+                self.assertIn("· P?", names()[5])
+                path = window.store.path
+                window._finish()
+                self.assertTrue(wait_until(lambda: window.mode == "finished"))
+            finally:
+                window.close()
+            session = load_session(path)
+            self.assertEqual(session.meta["protocol"], "b1_nine_positions_v1")
+            self.assertEqual(session.meta["b1"]["order"], order)
+            self.assertEqual([row["name"] for row in session.steps if row["type"] == P.RADAR], [f"Radar 1 · {order[0]}"])
 
     def test_the_set_up_check_guides_but_never_holds_the_measurement_back(self):
         cfg = RadarConfig.from_file(CFG)

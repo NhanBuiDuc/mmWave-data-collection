@@ -5,7 +5,6 @@ rem   RadarPose.bat --replay recordings\datarec\<folder>     a recording instead
 rem   RadarPose.bat --autostart                              start the radar when the window opens
 rem   RadarPose.bat --angle-zero recordings\datarec\angle_zero.json    apply an angle zero (default: none)
 rem Close the Data Recorder and the Radar BP Recorder first (same COM port, same UDP ports).
-cd /d "%~dp0"
-set PYTHONPATH=src
-"D:\miniconda\envs\ncs2\python.exe" -X utf8 -m radarpipe pose %*
+call "%~dp0..\apps\_env.bat"
+"%RADAR_PY%" -X utf8 -m radarpipe pose %*
 if errorlevel 1 pause
