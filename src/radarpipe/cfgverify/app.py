@@ -17,7 +17,7 @@ import threading
 
 from PyQt5 import QtCore, QtGui, QtWidgets
 
-from radarpipe.cfgverify import probe, session, ti_dca, ti_reference, tiuart
+from radarpipe.cfgverify import lvds, probe, session, ti_dca, ti_reference, tiuart
 from radarpipe.config import RadarConfig
 
 CONFIGS = session.ROOT / "configs"
@@ -507,8 +507,9 @@ class Window(QtWidgets.QMainWindow):
         self.b_fw = QtWidgets.QPushButton("Load firmware from radar")
         self.b_cfg = QtWidgets.QPushButton("Load config from radar")
         for b, tip in ((self.b_fw, "Asks the radar on the CLI port: version and sensor state"),
-                       (self.b_cfg, "Listens on the data port for 4 s: what the radar's own frame headers say "
-                                    "(frame rate on the chip's clock, packet size)")):
+                       (self.b_cfg, "Reads what the radar itself sends, 8 s: the frame headers on the data port (frame rate on the "
+                                    "chip's clock) and the raw-data bursts to the DCA1000 (frame rate and bytes per "
+                                    "frame, at any rate)")):
             b.setStyleSheet("font-size: 15px; font-weight: bold; padding: 10px 22px;")
             b.setToolTip(tip)
         self.b_fw.clicked.connect(self.load_firmware)
@@ -621,33 +622,42 @@ class Window(QtWidgets.QMainWindow):
             self.rate_sub.setText("not read yet")
             self.params.setRowCount(0)
             self.params_note.setText("")
-        elif not rep["packets"]:
-            self.rate_value.setText("no data")
-            self.rate_sub.setText(f"nothing on {rep['port']} in {rep['seconds']:g} s, {STATE['radar_time']}")
-            self.params.setRowCount(0)
-            self.params_note.setText(
-                "No frame header arrived. Either the sensor is not running, or the demo is too busy to send "
-                "headers (frame period below about 8 ms, e.g. 200 Hz: it still streams raw data to the DCA1000). "
-                "In that case use Checks → Frame rate: TI DCA1000 tool.")
-        else:
-            r = rep["report"]
-            self.rate_value.setText(f"{r.chip_rate_hz:.2f} Hz")
-            self.rate_sub.setText(f"on the radar's own clock ({r.frames_counted} frames, {r.chip_seconds:.1f} s), "
-                                  f"{STATE['radar_time']}")
-            last = rep["packets"][-1]
-            rows = [("Frame rate (chip clock)", f"{r.chip_rate_hz:.3f} Hz"),
-                    ("Frame period (median)", f"{r.chip_period_ms:.4f} ms"),
-                    ("Frames counted by the radar", f"{r.frames_counted}"),
-                    ("Frames not on the UART", f"{r.frames_missing_on_uart}"),
-                    ("Frame packet size", f"{last.total_len} bytes"),
-                    ("Platform / SDK (in the header)", f"{last.platform_text} / {last.version_text}"),
-                    ("Chip clock / PC clock", f"{r.clock_ratio:.4f}")]
+            return
+        uart, raw, r = rep["packets"], rep["lvds"], rep["report"]
+        rows: list[tuple[str, str]] = []
+        if raw:
+            rows += [("Raw data: frame rate", f"{raw.frame_rate_hz:.3f} Hz  (period {raw.period_ms:.4f} ms)"),
+                     ("Raw data: bytes per frame", f"{raw.bytes_per_frame}"),
+                     ("Raw data: burst length", f"{raw.burst_ms:.2f} ms  (the chirps of one frame)"),
+                     ("Raw data: rate", f"{raw.data_rate_mb_s:.2f} MB/s"),
+                     ("Raw data: packets lost", f"{raw.lost_packets}  (regularity {raw.coherence:.2f})")]
+        if uart and r:
+            last = uart[-1]
+            rows += [("UART: frame rate (chip clock)", f"{r.chip_rate_hz:.3f} Hz"),
+                     ("UART: frames counted / lost", f"{r.frames_counted} / {r.frames_missing_on_uart}"),
+                     ("UART: packet size", f"{last.total_len} bytes"),
+                     ("UART: platform / SDK", f"{last.platform_text} / {last.version_text}")]
             if last.stats:
-                rows += [("Processing time per frame", f"{last.stats['interFrameProcessingTime_us'] / 1000:.2f} ms"),
-                         ("Processing margin", f"{last.stats['interFrameProcessingMargin_us'] / 1000:.2f} ms")]
-            _fill(self.params, rows)
-            self.params_note.setText("Read from the radar's own frame headers. TI's demo has no command to read the "
-                                     "chirp settings back (slope, bandwidth, samples), so those cannot be shown here.")
+                rows += [("UART: processing per frame", f"{last.stats['interFrameProcessingTime_us'] / 1000:.2f} ms")]
+        _fill(self.params, rows)
+        if uart and r:
+            self.rate_value.setText(f"{r.chip_rate_hz:.2f} Hz")
+            self.rate_sub.setText(f"on the radar's own clock (UART frame headers), {STATE['radar_time']}")
+        elif raw:
+            self.rate_value.setText(f"{raw.frame_rate_hz:.2f} Hz")
+            self.rate_sub.setText(f"from the radar's raw-data bursts, {raw.bytes_per_frame} B per frame, "
+                                  f"{STATE['radar_time']}")
+        else:
+            self.rate_value.setText("no data")
+            self.rate_sub.setText(f"nothing from the radar, {STATE['radar_time']}")
+        notes = []
+        if not uart:
+            notes.append("No UART frame header (sensor not running, or the demo is too busy: below ~8 ms per frame).")
+        if not raw:
+            notes.append(f"No raw data from the DCA1000{(': ' + rep['lvds_error']) if rep['lvds_error'] else ''}.")
+        notes.append("Both are the radar's own output, read without sending it anything. TI's demo has no command to read "
+                     "the chirp settings back (slope, bandwidth), so those cannot be shown.")
+        self.params_note.setText(" ".join(notes))
 
     # ---- the two Load buttons
     def _job(self, label: str, job, callback) -> None:
@@ -689,19 +699,32 @@ class Window(QtWidgets.QMainWindow):
         self.reload()
 
     def load_config(self) -> None:
-        port, seconds = self.data_port(), 4.0
-        self._job(f"Listening on {port} for {seconds:g} s …", lambda: session.listen(port, seconds),
-                  lambda result: self._config_loaded(result, port, seconds))
+        port = self.data_port()
 
-    def _config_loaded(self, result, port: str, seconds: float) -> None:
+        def job():
+            out = {"packets": [], "lvds": None, "lvds_error": "", "uart_error": ""}
+            try:
+                out["packets"] = session.listen(port, 4.0)
+            except Exception as exc:                  # noqa: BLE001  port busy: still read the raw data
+                out["uart_error"] = str(exc)
+            try:
+                out["lvds"] = lvds.listen(4.0)
+            except Exception as exc:                  # noqa: BLE001  DCA1000 not reachable
+                out["lvds_error"] = str(exc)
+            return out
+        self._job(f"Reading the radar: {port} frame headers (4 s), then the DCA1000 raw data (4 s) …", job,
+                  self._config_loaded)
+
+    def _config_loaded(self, result) -> None:
         if not self._finish(result, "Load config"):
             return
-        stamp = f"{datetime.now():%Y-%m-%d %H:%M:%S}"
-        STATE["radar"] = {"packets": result, "report": tiuart.rate_report(result) if result else None,
-                          "port": port, "seconds": seconds}
-        STATE["radar_time"] = stamp
-        self.status.setText(f"{datetime.now():%H:%M:%S}: " + (f"{len(result)} frame headers received from the radar."
-                                                              if result else "no frame header received."))
+        result["report"] = tiuart.rate_report(result["packets"]) if result["packets"] else None
+        STATE["radar"] = result
+        STATE["radar_time"] = f"{datetime.now():%Y-%m-%d %H:%M:%S}"
+        got = [name for name, ok in (("UART frame headers", result["packets"]), ("raw data", result["lvds"])) if ok]
+        errors = " ".join(f"{e}" for e in (result["uart_error"], result["lvds_error"]) if e)
+        self.status.setText(f"{datetime.now():%H:%M:%S}: " + (("got " + " and ".join(got)) if got else
+                                                              "nothing received") + (f" ({errors})" if errors else ""))
         self.reload()
 
     def closeEvent(self, event) -> None:

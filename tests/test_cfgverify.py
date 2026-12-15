@@ -3,7 +3,7 @@ from pathlib import Path
 import struct
 import unittest
 
-from radarpipe.cfgverify import session, ti_reference, tiuart
+from radarpipe.cfgverify import lvds, session, ti_reference, tiuart
 from radarpipe.config import RadarConfig, read_commands
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -105,6 +105,37 @@ class ReplyTest(unittest.TestCase):
         self.assertEqual([r.command for r in rec.rows], commands)
         self.assertEqual(b"".join(r.sent for r in rec.rows), bytes(cli.port.written))
         self.assertTrue(all(r.status == probe.OK for r in rec.rows))
+
+
+class RawDataRateTest(unittest.TestCase):
+    """The frame rate read from the DCA1000 stream: bursts of 34 packets every frame period, packets delivered late
+    by the PC now and then (never early), one burst split in two."""
+
+    def _stream(self, hz, seconds=4.0, seed=1):
+        import numpy as np
+        rng = np.random.default_rng(seed)
+        times, sizes = [], []
+        for k in range(int(seconds * hz)):
+            start = k / hz
+            for p in range(34):
+                delay = rng.exponential(0.0003) if rng.random() < 0.05 else 0.0
+                times.append(start + p * 25e-6 + delay + rng.normal(0, 5e-6))
+                sizes.append(1456)
+        times = np.sort(np.array(times))
+        sizes = np.array(sizes)
+        return times, np.concatenate([[0], np.cumsum(sizes)[:-1]]), sizes
+
+    def test_200_and_100_hz(self):
+        for hz in (200.0, 100.0, 50.0):
+            with self.subTest(hz=hz):
+                rep = lvds.analyse(*self._stream(hz))
+                self.assertAlmostEqual(rep.frame_rate_hz, hz, delta=0.02 * hz / 100)
+                self.assertEqual(rep.lost_packets, 0)
+                self.assertAlmostEqual(rep.bytes_per_frame, 34 * 1456, delta=34 * 1456 * 0.01)
+
+    def test_too_short_is_none(self):
+        import numpy as np
+        self.assertIsNone(lvds.analyse(np.arange(5) * 1.0, np.arange(5) * 1456, np.full(5, 1456)))
 
 
 class DescribeTest(unittest.TestCase):

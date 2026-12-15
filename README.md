@@ -191,7 +191,7 @@ table above):
 The evidence comes from the firmware and from TI's code, not from radarpipe's own calculation. Only the radar must be
 connected by USB (COM4/COM5), no DCA1000 needed. Close the Recorder, the Data Recorder and TI tools before running.
 
-**The window** (details in `apps/config_check/README.md`): it starts empty; the buttons *Load firmware from radar* and *Load config from radar* show only what the radar itself reports (firmware, sensor state, frame rate on the chip clock). The tools are sub-windows:
+**The window** (details in `apps/config_check/README.md`): it starts empty; the buttons *Load firmware from radar* and *Load config from radar* show only what the radar itself reports (firmware, sensor state, frame rate from the raw-data bursts and from the chip clock). The tools are sub-windows:
 *Send new config* (edit a cfg, send it with exactly the Recorder's code `RadarCLI.send_config`, and see every command, its bytes,
 the board's answer on COM4 and the time), *Command console* (one command by hand: `version`, `queryDemoStatus`, ...) and *Checks*
 (wrong values must be refused, frame rate measured, comparison with TI's code). The board answers every command: `Done`
