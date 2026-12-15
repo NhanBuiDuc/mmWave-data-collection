@@ -325,6 +325,10 @@ class SendWindow(ToolWindow):
             rows, error = result
             if error:
                 bad = next((r for r in reversed(rows) if r.status != probe.OK), None)
+                if bad is not None and bad.status == probe.SILENT:
+                    self.set_status(f"✗  The radar did not answer '{bad.command}' (not a refusal): {error.splitlines()[0]}  "
+                                    "Is it plugged in, and is the CLI port right?", AMBER)
+                    return
                 what = f"'{bad.command}' → {bad.reply}" if bad else error.splitlines()[0]
                 self.set_status(f"✗  The board REFUSED this config: {what}  (red row below). "
                                 "The radar keeps nothing of it.", RED)

@@ -88,7 +88,24 @@ def commands_from_text(text: str) -> list[str]:
 
 
 def send_commands(commands: list[str], port: str = "COM4", on_row=None) -> tuple[list[Row], str]:
-    """Send these lines with RadarCLI.send_config (stops at the first refused one)."""
+    """Send these lines with RadarCLI.send_config (stops at the first refused one). A radar that is running a fast config
+    is too busy to answer the first sensorStop: then it is rebooted through the DCA1000 (as the Recorder does) and the
+    config is sent again, so a new config can always replace the running one."""
+    rows, error = _send_once(commands, port, on_row)
+    if rows and rows[0].status == SILENT and rows[0].command == "sensorStop":
+        reset = dca_reset(port)
+        if reset is not None:
+            try:
+                reset()
+            except Exception as exc:                 # noqa: BLE001  no DCA1000 / port busy
+                return rows, f"the radar did not answer and could not be reset: {exc}"
+            rows, error = _send_once(commands, port, on_row)
+            if rows:
+                rows[0].note = "the radar was busy (running a fast config): rebooted it through the DCA1000, then sent"
+    return _note_busy(rows, commands), error
+
+
+def _send_once(commands: list[str], port: str, on_row) -> tuple[list[Row], str]:
     with RadarCLI(port) as cli:
         _wake(cli)
         rec = Recorder(cli, on_row)
@@ -98,7 +115,10 @@ def send_commands(commands: list[str], port: str = "COM4", on_row=None) -> tuple
         except Exception as exc:                     # noqa: BLE001  the board refused a command
             error = str(exc)
         rec.close()
-    rows = rec.rows
+    return rec.rows, error
+
+
+def _note_busy(rows: list[Row], commands: list[str]) -> list[Row]:
     if rows and rows[-1].command == "sensorStart" and rows[-1].status == OK:
         try:
             period = RadarConfig.from_commands(commands).frame_period_ms
@@ -107,7 +127,7 @@ def send_commands(commands: list[str], port: str = "COM4", on_row=None) -> tuple
         if period < 8:
             rows[-1].note = (f"running at {1e3 / period:g} frames/s: from here on the board is too busy to answer "
                              "commands (its on-chip processing needs ~7 ms per frame); the ADC data keeps flowing")
-    return rows, error
+    return rows
 
 
 def send_one(command: str, port: str = "COM4") -> Row:
