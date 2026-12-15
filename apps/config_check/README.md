@@ -16,7 +16,7 @@ The main window also **draws 100 ms of the radar's output** (the raw-data packet
 each frame is one tall block, so blocks 5 ms apart = 200 Hz, 10 ms apart = 100 Hz, 20 ms apart = 50 Hz; count them.
 Nothing is detected or fitted for the picture (the 100 ms where the PC delivered packets most evenly is shown).
 
-**Live view** (button above the picture) keeps listening and redraws the picture and the frame rate five times a second
+**Live view** (button above the picture) keeps listening and redraws the picture and the frame rate once a second
 until you press Stop, so you can send a new config from another window and watch the blocks move (5 ms -> 10 ms apart).
 It starts the DCA1000 stream, so do not use it while the Recorder is recording; other buttons stop it first.
 

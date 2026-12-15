@@ -27,6 +27,7 @@ TRY_CONFIGS = session.ROOT / "apps" / "config_check" / "configs"      # cfgs for
 STATE_DIR = session.ROOT / "verify"
 LAST_ACCEPTED = STATE_DIR / "last_accepted.cfg"
 FIRMWARE_FILE = {"xWR68xx": "xwr68xx_mmw_demo.bin"}      # the TI out-of-box demo binary of each platform
+LIVE_REFRESH_MS = 1000                                    # the live picture is redrawn once a second (slow enough to read)
 BIN_MS = 0.25                                            # width of one bar of the picture
 WINDOW_MS = 100.0                                        # width of the picture of the radar's frames
 GREEN, RED, AMBER, GREY = "#1b7f3b", "#b3261e", "#9a6700", "#555"
@@ -574,7 +575,7 @@ class Window(QtWidgets.QMainWindow):
         plot_box = QtWidgets.QGroupBox("Look at 100 ms of the radar's output: one bar = one frame of raw ADC data")
         pl = QtWidgets.QVBoxLayout(plot_box)
         self.b_live = QtWidgets.QPushButton("▶ Live view")
-        self.b_live.setToolTip("Keeps listening to the radar's raw-data stream and redraws the picture five times a second. "
+        self.b_live.setToolTip("Keeps listening to the radar's raw-data stream and redraws the picture once a second. "
                                "Starts the DCA1000 stream, so do not use it while the Recorder is recording.")
         self.b_live.clicked.connect(self.toggle_live)
         head = QtWidgets.QHBoxLayout()
@@ -615,7 +616,7 @@ class Window(QtWidgets.QMainWindow):
         self._live_thread: threading.Thread | None = None
         self._live_view: dict | None = None
         self._live_timer = QtCore.QTimer(self)
-        self._live_timer.setInterval(200)
+        self._live_timer.setInterval(LIVE_REFRESH_MS)
         self._live_timer.timeout.connect(self._live_tick)
         self.reload()
 
@@ -729,7 +730,7 @@ class Window(QtWidgets.QMainWindow):
         self.plot_title.setText(f"Blocks {period_ms:.1f} ms apart  →  {rate:.0f} frames per second "
                                 f"(count the blocks: {WINDOW_MS * rate / 1000:.0f} in {WINDOW_MS:g} ms)")
 
-    # ---- live view: the same picture, redrawn five times a second until stopped
+    # ---- live view: the same picture, redrawn once a second until stopped
     def toggle_live(self) -> None:
         if self._live_thread is not None:
             self.stop_live()
