@@ -132,7 +132,7 @@ def block_starts(t_ms: np.ndarray) -> np.ndarray:
     rough = float(np.median(np.diff(starts)))
     kept = [starts[0]]
     for x in starts[1:]:
-        if x - kept[-1] >= 0.5 * rough:
+        if x - kept[-1] >= 0.7 * rough:
             kept.append(x)
     return np.array(kept)
 
