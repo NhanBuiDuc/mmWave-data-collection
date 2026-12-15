@@ -120,9 +120,26 @@ def listen(seconds: float = 3.0) -> LvdsReport | None:
     return analyse(np.array(times), np.array(offsets), np.array(sizes))
 
 
-def scope(times: np.ndarray, window_ms: float = 100.0, bin_ms: float = 0.25) -> np.ndarray | None:
-    """Packets per `bin_ms` over the newest full `window_ms`, started at a burst start (like an oscilloscope trigger,
-    so the blocks stay in place from one refresh to the next). None when there is not enough to show yet."""
+def block_starts(t_ms: np.ndarray) -> np.ndarray:
+    """Where the blocks (frames) begin in the packet times (ms) of one picture: a packet after a silence of more than
+    1 ms starts a block; a lone late packet inside the silence (Windows) is not a block of its own."""
+    t_ms = np.sort(np.asarray(t_ms, dtype=float))
+    if len(t_ms) < 2:
+        return t_ms[:1]
+    starts = t_ms[np.concatenate([[True], np.diff(t_ms) > max(GAP_FLOOR_S * 1e3, 20.0 * float(np.median(np.diff(t_ms))))])]
+    if len(starts) < 3:
+        return starts
+    rough = float(np.median(np.diff(starts)))
+    kept = [starts[0]]
+    for x in starts[1:]:
+        if x - kept[-1] >= 0.5 * rough:
+            kept.append(x)
+    return np.array(kept)
+
+
+def scope(times: np.ndarray, window_ms: float = 100.0, bin_ms: float = 0.25) -> tuple[np.ndarray, np.ndarray] | None:
+    """The newest full `window_ms` of packets, started at a burst start (like an oscilloscope trigger, so the picture
+    does not jump): packets per `bin_ms`, and the block starts counted in it (ms). None when there is not enough yet."""
     if len(times) < 20:
         return None
     gaps = np.diff(times)
@@ -130,8 +147,10 @@ def scope(times: np.ndarray, window_ms: float = 100.0, bin_ms: float = 0.25) -> 
     ready = [i for i in starts if times[i] + window_ms / 1e3 <= times[-1]]
     if not ready:
         return None
+    t_ms = (times - times[ready[-1]]) * 1e3 + 0.05
+    t_ms = t_ms[(t_ms >= 0) & (t_ms < window_ms)]
     bins = np.arange(0.0, window_ms + bin_ms, bin_ms)
-    return np.histogram((times - times[ready[-1]]) * 1e3 + 0.05, bins=bins)[0]
+    return np.histogram(t_ms, bins=bins)[0], block_starts(t_ms)
 
 
 class LiveReader:
@@ -172,8 +191,11 @@ class LiveReader:
                         last_rate = now
                         rep = analyse(arr[:, 0], arr[:, 1].astype(np.int64), arr[:, 2].astype(np.int64)) if fresh else None
                         rate, bursts, coherence = (rep.frame_rate_hz, rep.bursts, rep.coherence) if rep else (None,) * 3
-                    self.on_view({"counts": scope(arr[:, 0]) if fresh else None, "rate_hz": rate if fresh else None,
-                                  "coherence": coherence, "packets": len(arr),
+                    shown = scope(arr[:, 0]) if fresh else None
+                    secs = float(arr[-1, 0] - arr[0, 0]) if len(arr) > 1 else 0.0
+                    self.on_view({"counts": shown[0] if shown else None, "starts_ms": shown[1] if shown else None,
+                                  "rate_hz": rate if fresh else None, "coherence": coherence, "packets": len(arr),
+                                  "mb_s": float(arr[:, 2].sum()) / secs / 1e6 if secs > 0 else 0.0,
                                   "silent_s": float(now - arr[-1, 0]) if len(arr) else None})
         finally:
             try:

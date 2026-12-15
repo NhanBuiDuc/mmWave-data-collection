@@ -133,6 +133,18 @@ class RawDataRateTest(unittest.TestCase):
                 self.assertEqual(rep.lost_packets, 0)
                 self.assertAlmostEqual(rep.bytes_per_frame, 34 * 1456, delta=34 * 1456 * 0.01)
 
+    def test_picture_counts_blocks_and_ignores_a_lone_late_packet(self):
+        import numpy as np
+        t = np.concatenate([k * 5.0 + np.arange(34) * 0.025 for k in range(20)] + [[52.5]])   # a stray packet between frames
+        starts = lvds.block_starts(t)
+        self.assertEqual(len(starts), 20)
+        self.assertAlmostEqual((starts[-1] - starts[0]) / 19, 5.0, places=2)
+
+    def test_nothing_received_shows_nothing(self):
+        import numpy as np
+        self.assertIsNone(lvds.scope(np.zeros(0)))
+        self.assertEqual(len(lvds.block_starts(np.zeros(0))), 0)
+
     def test_too_short_is_none(self):
         import numpy as np
         self.assertIsNone(lvds.analyse(np.arange(5) * 1.0, np.arange(5) * 1456, np.full(5, 1456)))
