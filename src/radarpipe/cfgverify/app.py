@@ -698,7 +698,8 @@ class Window(QtWidgets.QMainWindow):
         if not uart:
             notes.append("No UART frame header (sensor not running, or the demo is too busy: below ~8 ms per frame).")
         if not raw:
-            notes.append(f"No raw data from the DCA1000{(': ' + rep['lvds_error']) if rep['lvds_error'] else ''}.")
+            notes.append("No raw data" + (f": {rep['lvds_error']}" if rep["lvds_error"] else
+                                         " from the DCA1000: the sensor is not started (send a config), or the DCA1000 is not connected."))
         notes.append("Both are the radar's own output, read without sending it anything. TI's demo has no command to read "
                      "the chirp settings back (slope, bandwidth), so those cannot be shown.")
         self.params_note.setText(" ".join(notes))
@@ -764,8 +765,6 @@ class Window(QtWidgets.QMainWindow):
         self._live_thread = threading.Thread(target=work, daemon=True)
         self._live_thread.start()
         self.b_live.setText("■ Stop")
-        self.b_fw.setEnabled(False)
-        self.b_cfg.setEnabled(False)
         self.status.setText("Live: listening to the radar's raw data (nothing is sent to the radar).")
         self._live_timer.start()
 
@@ -781,8 +780,6 @@ class Window(QtWidgets.QMainWindow):
         self._live_thread = None
         self._live_view = None
         self.b_live.setText("▶ Live view")
-        self.b_fw.setEnabled(True)
-        self.b_cfg.setEnabled(True)
         if error:
             self.status.setText(f"{datetime.now():%H:%M:%S}: live view stopped: {error}")
         else:
@@ -847,8 +844,39 @@ class Window(QtWidgets.QMainWindow):
             STATE["fw"], STATE["fw_time"] = info, f"{datetime.now():%Y-%m-%d %H:%M:%S}"
             self.status.setText(f"{now}: the radar answered.")
         else:
-            self.status.setText(f"{now}: the radar did not answer on {self.port()}. It may be running a fast config and "
-                                "too busy to talk, or it is not in functional mode.")
+            self.status.setText(f"{now}: the radar did not answer on {self.port()}.")
+            self._offer_reboot()
+        self.reload()
+
+    def _offer_reboot(self) -> None:
+        """A radar running a fast config is too busy to answer the CLI. Its firmware can only be read after a reboot,
+        which stops the running sensor, so that is the user's decision."""
+        if probe.dca_reset(self.port()) is None:
+            return
+        ask = QtWidgets.QMessageBox.question(
+            self, "The radar does not answer",
+            "The radar is probably running a fast config (frame period below ~8 ms) and is too busy to answer.\n\n"
+            "Reboot it through the DCA1000 and read the firmware? This stops the running sensor "
+            "(send the config again afterwards).")
+        if ask != QtWidgets.QMessageBox.Yes:
+            return
+        port = self.port()
+
+        def job():
+            probe.dca_reset(port)()
+            return probe.read_board(port)
+        self._job(f"Rebooting the radar through the DCA1000, then asking it on {port} …", job, self._rebooted)
+
+    def _rebooted(self, result) -> None:
+        if not self._finish(result, "Reboot"):
+            return
+        info, _rows = result
+        if info:
+            STATE["fw"], STATE["fw_time"] = info, f"{datetime.now():%Y-%m-%d %H:%M:%S}"
+            STATE["radar"] = None                        # the readings belonged to the config that was running
+            self.status.setText(f"{datetime.now():%H:%M:%S}: the radar was rebooted (sensor stopped) and answered.")
+        else:
+            self.status.setText(f"{datetime.now():%H:%M:%S}: still no answer after the reboot: check the USB cable and port.")
         self.reload()
 
     def load_config(self) -> None:
