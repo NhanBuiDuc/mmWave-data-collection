@@ -79,6 +79,22 @@ def _commands(cfg_path: Path, stats_on: bool) -> list[str]:
     return commands
 
 
+def listen(data_port: str = "COM5", seconds: float = 4.0, stop: threading.Event | None = None) -> list[tiuart.Packet]:
+    """Read the data UART for `seconds` and return the frame packets the firmware wrote. Sends nothing to the radar:
+    what comes back is what the radar itself reports (frame number, chip clock, packet length)."""
+    stop = stop or threading.Event()
+    parser = tiuart.StreamParser()
+    packets: list[tiuart.Packet] = []
+    with serial.Serial(data_port, tiuart.DATA_BAUD, timeout=0.05) as data:
+        data.reset_input_buffer()
+        t_end = time.monotonic() + seconds
+        while time.monotonic() < t_end and not stop.is_set():
+            chunk = data.read(data.in_waiting or 1)
+            if chunk:
+                packets += parser.feed(chunk, time.perf_counter())
+    return packets
+
+
 def run(cfg_path: Path, cli_port: str = "COM4", data_port: str = "COM5", seconds: float = 20.0,
         stats_on: bool = False, leave_running: bool = True, out_root: Path = ROOT / "verify",
         log=print, on_packets=None, stop: threading.Event | None = None) -> Result:

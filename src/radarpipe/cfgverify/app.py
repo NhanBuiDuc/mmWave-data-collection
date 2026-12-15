@@ -2,31 +2,28 @@
 
     radarpipe cfgverify [--cfg <file>] [--port COM4] [--data-port COM5]          (or double-click CfgVerify.bat)
 
-Main window (numbers only): firmware, frame rate, sensor state and the parameters of the config the board last
-accepted, plus the last measured frame rate.
+Main window (numbers only): empty at start; two buttons read the radar: "Load firmware from radar" (CLI port:
+version, sensor state) and "Load config from radar" (data port: what the radar's own frame headers say: frame rate on
+the chip's clock, packet size). Nothing shown comes from a file or from what the PC sent.
 Sub-windows: "Send new config" (edit a cfg, send it, see every reply on COM4), "Command console" (one command at a
 time), "Checks" (wrong values must be refused; frame rate measured on the radar's clock or with TI's DCA1000 tool).
-What is shown survives a restart: verify/last_accepted.cfg, last_firmware.json, last_measure.json.
 """
 from __future__ import annotations
 
 from datetime import datetime
-import json
 from pathlib import Path
 import subprocess
 import threading
 
 from PyQt5 import QtCore, QtGui, QtWidgets
 
-from radarpipe.cfgverify import probe, session, ti_dca, ti_reference
+from radarpipe.cfgverify import probe, session, ti_dca, ti_reference, tiuart
 from radarpipe.config import RadarConfig
 
 CONFIGS = session.ROOT / "configs"
 TRY_CONFIGS = session.ROOT / "apps" / "config_check" / "configs"      # cfgs for testing the tool only
 STATE_DIR = session.ROOT / "verify"
 LAST_ACCEPTED = STATE_DIR / "last_accepted.cfg"
-LAST_FIRMWARE = STATE_DIR / "last_firmware.json"
-LAST_MEASURE = STATE_DIR / "last_measure.json"
 FIRMWARE_FILE = {"xWR68xx": "xwr68xx_mmw_demo.bin"}      # the TI out-of-box demo binary of each platform
 GREEN, RED, AMBER, GREY = "#1b7f3b", "#b3261e", "#9a6700", "#555"
 ROW_COLORS = {probe.OK: "#e6f4ea", probe.ERROR: "#fce8e6", probe.UNKNOWN: "#fce8e6", probe.SILENT: "#fff4e5"}
@@ -52,44 +49,23 @@ def param_rows(commands: list[str]) -> list[tuple[str, str]]:
     ]
 
 
-def _read_json(path: Path) -> dict:
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-
-
-def _write_json(path: Path, data: dict) -> None:
-    STATE_DIR.mkdir(exist_ok=True)
-    path.write_text(json.dumps(data, indent=1), encoding="utf-8")
+# What the main window shows comes from the radar (the two Load buttons), never from a file: it starts empty.
+STATE = {"fw": {}, "fw_time": "", "radar": None, "radar_time": "", "sent_cfg": None}
 
 
 def remember_accepted(commands: list[str], source: str, port: str) -> None:
+    """A config was sent and accepted: keep it for the Checks window. What the radar runs is NOT shown from this;
+    the old readings are dropped, press the Load buttons to read the radar again."""
     STATE_DIR.mkdir(exist_ok=True)
-    now = f"{datetime.now():%Y-%m-%d %H:%M:%S}"
-    head = f"% accepted {now} on {port} (Done on every line); from {source}\n"
+    head = f"% accepted {datetime.now():%Y-%m-%d %H:%M:%S} on {port} (Done on every line); from {source}\n"
     LAST_ACCEPTED.write_text(head + "\n".join(commands) + "\n", encoding="utf-8")
-    fw = _read_json(LAST_FIRMWARE)                    # sensorStart answered Done: the sensor runs from now on
-    fw.setdefault("info", {})["Sensor State"] = "2 = started (running)"
-    fw["state_time"] = f"{now} (sensorStart answered Done)"
-    fw.pop("silent", None)
-    _write_json(LAST_FIRMWARE, fw)
+    STATE.update(sent_cfg=LAST_ACCEPTED, radar=None, radar_time="")
+    STATE["fw"] = {k: v for k, v in STATE["fw"].items() if k != "Sensor State"}
 
 
-def mark_reset(why: str) -> None:
-    """The radar was rebooted: it runs nothing and has forgotten its config."""
-    if LAST_ACCEPTED.exists():
-        LAST_ACCEPTED.unlink()
-    fw = _read_json(LAST_FIRMWARE)
-    fw.setdefault("info", {})["Sensor State"] = "0 = init (not started)"
-    fw["state_time"] = f"{datetime.now():%Y-%m-%d %H:%M:%S} ({why})"
-    fw.pop("silent", None)
-    _write_json(LAST_FIRMWARE, fw)
-
-
-def remember_measure(rate_hz: float, expected_hz: float, how: str) -> None:
-    _write_json(LAST_MEASURE, {"rate_hz": rate_hz, "expected_hz": expected_hz, "how": how,
-                               "time": f"{datetime.now():%Y-%m-%d %H:%M:%S}"})
+def mark_reset() -> None:
+    """The radar was rebooted: it has forgotten its config and runs nothing."""
+    STATE.update(sent_cfg=None, radar=None, radar_time="", fw={}, fw_time="")
 
 
 def _kv_table() -> QtWidgets.QTableWidget:
@@ -108,6 +84,21 @@ def _fill(table: QtWidgets.QTableWidget, rows: list[tuple[str, str]]) -> None:
     for i, (k, v) in enumerate(rows):
         table.setItem(i, 0, QtWidgets.QTableWidgetItem(k))
         table.setItem(i, 1, QtWidgets.QTableWidgetItem(v))
+
+
+def _spawn(bridge, job, callback) -> None:
+    """Run `job` on a thread (RADAR_LOCK is held by the caller and released here); its result, or the exception it
+    raised (port busy, radar unplugged ...), goes to `callback` on the GUI thread through `bridge`."""
+    def work():
+        try:
+            result = job()
+        except Exception as exc:                      # noqa: BLE001
+            result = exc
+        finally:
+            RADAR_LOCK.release()
+        bridge.done.emit(callback, result)
+
+    threading.Thread(target=work, daemon=True).start()
 
 
 class _Bridge(QtCore.QObject):
@@ -199,16 +190,7 @@ class ToolWindow(QtWidgets.QDialog):
             b.setEnabled(False)
         self.set_status(status)
 
-        def work():
-            try:
-                result = job()
-            except Exception as exc:                  # noqa: BLE001  port busy, radar unplugged ...
-                result = exc
-            finally:
-                RADAR_LOCK.release()
-            self.bridge.done.emit(callback, result)
-
-        threading.Thread(target=work, daemon=True).start()
+        _spawn(self.bridge, job, callback)
 
     def _done(self, callback, result) -> None:
         for b in self._buttons:
@@ -343,8 +325,8 @@ class SendWindow(ToolWindow):
                 return
             remember_accepted(commands, source, port)
             self.changed.emit()
-            self.set_status(f"✓  The board accepted all {len(rows)} lines and started. The main window now shows "
-                            "this config.", GREEN)
+            self.set_status(f"✓  The board accepted all {len(rows)} lines and started. Go back to the main window and "
+                            "press Load config from radar to see what the radar itself reports.", GREEN)
         self.run("Sending to the radar…", lambda: probe.send_commands(commands, port, self.bridge.row.emit), done)
 
 
@@ -421,16 +403,16 @@ class ChecksWindow(ToolWindow):
         lay.addLayout(grid)
         lay.addWidget(self.status)
         lay.addWidget(tabs, 1)
-        self.set_status("The checks use the config the board last accepted (see the main window).")
+        self.set_status("The checks use the config you sent from \"Send new config\" in this session.")
 
     def _cfg(self) -> Path | None:
-        if not LAST_ACCEPTED.exists():
+        if not STATE["sent_cfg"]:
             self.set_status("Send a config first (main window → Send new config).", AMBER)
             return None
-        return LAST_ACCEPTED
+        return STATE["sent_cfg"]
 
     def showEvent(self, event) -> None:
-        self.config_note.setText(f"Config used: {LAST_ACCEPTED}" if LAST_ACCEPTED.exists() else "No config sent yet.")
+        self.config_note.setText(f"Config used: {STATE['sent_cfg']}" if STATE["sent_cfg"] else "No config sent yet.")
         super().showEvent(event)
 
     def _wrong(self) -> None:
@@ -440,7 +422,7 @@ class ChecksWindow(ToolWindow):
         self.tabs.setCurrentIndex(0)
 
         def done(results):
-            mark_reset("the wrong-values test reset it")
+            mark_reset()
             bad = [name for name, row, passed in results if not passed]
             self.set_status(f"✗  The board did NOT refuse: {', '.join(bad)}" if bad else
                             f"✓  The board refused all {len(results)} wrong configs: it reads and checks the numbers. "
@@ -454,16 +436,12 @@ class ChecksWindow(ToolWindow):
         cfg, port = self._cfg(), self.port()
         if not cfg:
             return
-        data_port = self.parent().args.data_port
+        data_port = self.parent().data_port()
         self.tabs.setCurrentIndex(1)
 
         def done(res):
             self._folder = res.folder
             self.details.appendPlainText((res.folder / "report.txt").read_text(encoding="utf-8"))
-            if res.report:
-                remember_measure(res.report.chip_rate_hz, 1e3 / RadarConfig.from_file(cfg).frame_period_ms,
-                                 "radar's own clock (COM5 frame headers)")
-                self.changed.emit()
             ok = res.verdict.startswith("PASS")
             self.set_status(("✓  " if ok else "!  ") + res.verdict, GREEN if ok else AMBER)
         self.run("Measuring on COM5 for 15 s…",
@@ -481,8 +459,6 @@ class ChecksWindow(ToolWindow):
             text = "\n".join(res.lines())
             (folder / "report_dca.txt").write_text(text + "\n\n" + res.log_text, encoding="utf-8")
             self.details.appendPlainText(text + "\n")
-            remember_measure(res.rate_hz, res.expected_hz, "TI DCA1000 CLI (raw data counted by TI's tool)")
-            self.changed.emit()
             self.set_status(f"{'✓' if res.ok else '✗'}  TI's tool measured {res.rate_hz:.2f} frames/s, "
                             f"the config asks for {res.expected_hz:.2f}", GREEN if res.ok else RED)
         self.run("Recording 10 s with TI's DCA1000 tool…",
@@ -509,6 +485,8 @@ class ChecksWindow(ToolWindow):
 
 # ====================================================================== main window: the numbers
 class Window(QtWidgets.QMainWindow):
+    """Empty at start. Two buttons read the radar: firmware (COM4) and config (COM5: what its frame headers say)."""
+
     def __init__(self, args):
         super().__init__()
         self.args = args
@@ -517,21 +495,39 @@ class Window(QtWidgets.QMainWindow):
         self.bridge = _Bridge()
         self.bridge.done.connect(lambda callback, result: callback(result))
         self._windows: dict[str, ToolWindow] = {}
+        STATE.update(fw={}, fw_time="", radar=None, radar_time="", sent_cfg=None)
 
-        # ---- toolbar: the sub-windows
-        bar = self.addToolBar("tools")
-        bar.setMovable(False)
-        bar.setToolButtonStyle(QtCore.Qt.ToolButtonTextOnly)
-        bar.addAction("⟳  Refresh from radar", self.refresh_from_radar)
-        bar.addSeparator()
-        bar.addAction("Send new config…", lambda: self._open("send", SendWindow))
-        bar.addAction("Command console…", lambda: self._open("console", ConsoleWindow))
-        bar.addAction("Checks…", lambda: self._open("checks", ChecksWindow))
-        bar.addSeparator()
-        bar.addWidget(QtWidgets.QLabel("  Radar CLI port: "))
+        # ---- ports
         self.port_edit = QtWidgets.QLineEdit(args.port)
-        self.port_edit.setMaximumWidth(70)
-        bar.addWidget(self.port_edit)
+        self.data_edit = QtWidgets.QLineEdit(args.data_port)
+        for e in (self.port_edit, self.data_edit):
+            e.setMaximumWidth(70)
+
+        # ---- the two buttons that read the radar
+        self.b_fw = QtWidgets.QPushButton("Load firmware from radar")
+        self.b_cfg = QtWidgets.QPushButton("Load config from radar")
+        for b, tip in ((self.b_fw, "Asks the radar on the CLI port: version and sensor state"),
+                       (self.b_cfg, "Listens on the data port for 4 s: what the radar's own frame headers say "
+                                    "(frame rate on the chip's clock, packet size)")):
+            b.setStyleSheet("font-size: 15px; font-weight: bold; padding: 10px 22px;")
+            b.setToolTip(tip)
+        self.b_fw.clicked.connect(self.load_firmware)
+        self.b_cfg.clicked.connect(self.load_config)
+        buttons = QtWidgets.QHBoxLayout()
+        buttons.addWidget(self.b_fw)
+        buttons.addWidget(self.b_cfg)
+        buttons.addSpacing(30)
+        for text, key, cls in (("Send new config…", "send", SendWindow), ("Command console…", "console", ConsoleWindow),
+                               ("Checks…", "checks", ChecksWindow)):
+            b = QtWidgets.QPushButton(text)
+            b.setStyleSheet("padding: 8px 14px;")
+            b.clicked.connect(lambda _=False, k=key, c=cls: self._open(k, c))
+            buttons.addWidget(b)
+        buttons.addStretch()
+        buttons.addWidget(QtWidgets.QLabel("CLI port"))
+        buttons.addWidget(self.port_edit)
+        buttons.addWidget(QtWidgets.QLabel("Data port"))
+        buttons.addWidget(self.data_edit)
 
         # ---- big numbers
         def card(title):
@@ -562,7 +558,7 @@ class Window(QtWidgets.QMainWindow):
         self.params_note.setStyleSheet(f"color: {GREY};")
         self.fw_table = _kv_table()
         lower = QtWidgets.QHBoxLayout()
-        left = QtWidgets.QGroupBox("Parameters running on the radar")
+        left = QtWidgets.QGroupBox("What the radar reports about its config")
         ll = QtWidgets.QVBoxLayout(left)
         ll.addWidget(self.params, 1)
         ll.addWidget(self.params_note)
@@ -572,31 +568,24 @@ class Window(QtWidgets.QMainWindow):
         lower.addWidget(left, 3)
         lower.addWidget(right, 2)
 
-        self.status = QtWidgets.QLabel()
+        self.status = QtWidgets.QLabel("Empty. Press a Load button to read the radar.")
+        self.status.setWordWrap(True)
         self.status.setStyleSheet(f"color: {GREY}; padding: 4px;")
         lay = QtWidgets.QVBoxLayout()
+        lay.addLayout(buttons)
         lay.addLayout(cards)
         lay.addLayout(lower, 1)
         lay.addWidget(self.status)
         central = QtWidgets.QWidget()
         central.setLayout(lay)
         self.setCentralWidget(central)
-
         self.reload()
-        QtCore.QTimer.singleShot(300, self.refresh_from_radar)
-        self._stamp = None
-        self._watch = QtCore.QTimer(self)                 # show changes made by any window or process at once
-        self._watch.timeout.connect(self._watch_files)
-        self._watch.start(2000)
-
-    def _watch_files(self) -> None:
-        stamp = tuple(p.stat().st_mtime if p.exists() else 0 for p in (LAST_ACCEPTED, LAST_FIRMWARE, LAST_MEASURE))
-        if stamp != self._stamp:
-            self._stamp = stamp
-            self.reload()
 
     def port(self) -> str:
         return self.port_edit.text().strip()
+
+    def data_port(self) -> str:
+        return self.data_edit.text().strip()
 
     def _open(self, key: str, cls) -> None:
         w = self._windows.get(key)
@@ -608,86 +597,111 @@ class Window(QtWidgets.QMainWindow):
         w.raise_()
         w.activateWindow()
 
-    # ---- what is shown comes from the files in verify/, so it survives a restart
+    # ---- show what was read from the radar (in memory only)
     def reload(self) -> None:
-        fw = _read_json(LAST_FIRMWARE)
-        info = fw.get("info", {})
+        info = STATE["fw"]
         platform, sdk = info.get("Platform", ""), info.get("mmWave SDK Version", "")
         if info:
             self.fw_value.setText(f"{platform} MMW Demo {sdk}")
-            fname = FIRMWARE_FILE.get(platform, "?")
-            self.fw_sub.setText(f"file: {fname}  (TI out-of-box demo, SDK {sdk})\n"
+            self.fw_sub.setText(f"file: {FIRMWARE_FILE.get(platform, '?')}  (TI out-of-box demo, SDK {sdk})\n"
                                 f"{info.get('Device Info', '')}\nRF firmware {info.get('RF F/W Version', '')}\n"
-                                f"read from the board {fw.get('time', '')}")
-            _fill(self.fw_table, [(k, v) for k, v in info.items() if k not in ("Sensor State",)])
+                                f"read from the board {STATE['fw_time']}")
+            _fill(self.fw_table, [(k, v) for k, v in info.items() if k != "Sensor State"])
         else:
-            self.fw_value.setText("not read yet")
-            self.fw_sub.setText("press ⟳ Refresh from radar")
-
+            self.fw_value.setText("—")
+            self.fw_sub.setText("not read yet")
+            self.fw_table.setRowCount(0)
         state = info.get("Sensor State", "")
-        self.state_value.setText(state.split("=", 1)[-1].strip() if state else "unknown")
-        self.state_sub.setText(f"since {fw.get('state_time') or fw.get('time', '')}" if state else "")
-        if fw.get("silent"):
-            self.state_sub.setText(self.state_sub.text() + f"\nnot answering commands since {fw['silent']} "
-                                   "(busy running a fast config)")
+        self.state_value.setText(state.split("=", 1)[-1].strip() if state else "—")
+        self.state_sub.setText(f"read at {STATE['fw_time']}" if state else "")
 
-        if LAST_ACCEPTED.exists():
-            text = LAST_ACCEPTED.read_text(encoding="utf-8")
-            head = text.splitlines()[0].lstrip("% ") if text.startswith("%") else ""
-            commands = probe.commands_from_text(text)
-            try:
-                rows = param_rows(commands)
-                cfg = RadarConfig.from_commands(commands)
-                _fill(self.params, rows)
-                self.rate_value.setText(f"{1e3 / cfg.frame_period_ms:g} Hz")
-            except Exception:                         # noqa: BLE001
-                self.params.setRowCount(0)
-                self.rate_value.setText("?")
-            self.params_note.setText(f"Config the board last accepted: {head}. TI's demo cannot read its settings "
-                                     "back; this is what it confirmed with 'Done'. Lost when the radar is reset.")
-            m = _read_json(LAST_MEASURE)
-            self.rate_sub.setText(f"set by the config;\nmeasured {m['rate_hz']:.2f} Hz by {m['how']}, {m['time']}"
-                                  if m else "set by the config; not measured yet (Checks…)")
-        else:
+        rep = STATE["radar"]
+        if rep is None:
             self.rate_value.setText("—")
-            self.rate_sub.setText("no config running (none sent yet, or the radar was reset): Send new config…")
+            self.rate_sub.setText("not read yet")
             self.params.setRowCount(0)
             self.params_note.setText("")
+        elif not rep["packets"]:
+            self.rate_value.setText("no data")
+            self.rate_sub.setText(f"nothing on {rep['port']} in {rep['seconds']:g} s, {STATE['radar_time']}")
+            self.params.setRowCount(0)
+            self.params_note.setText(
+                "No frame header arrived. Either the sensor is not running, or the demo is too busy to send "
+                "headers (frame period below about 8 ms, e.g. 200 Hz: it still streams raw data to the DCA1000). "
+                "In that case use Checks → Frame rate: TI DCA1000 tool.")
+        else:
+            r = rep["report"]
+            self.rate_value.setText(f"{r.chip_rate_hz:.2f} Hz")
+            self.rate_sub.setText(f"on the radar's own clock ({r.frames_counted} frames, {r.chip_seconds:.1f} s), "
+                                  f"{STATE['radar_time']}")
+            last = rep["packets"][-1]
+            rows = [("Frame rate (chip clock)", f"{r.chip_rate_hz:.3f} Hz"),
+                    ("Frame period (median)", f"{r.chip_period_ms:.4f} ms"),
+                    ("Frames counted by the radar", f"{r.frames_counted}"),
+                    ("Frames not on the UART", f"{r.frames_missing_on_uart}"),
+                    ("Frame packet size", f"{last.total_len} bytes"),
+                    ("Platform / SDK (in the header)", f"{last.platform_text} / {last.version_text}"),
+                    ("Chip clock / PC clock", f"{r.clock_ratio:.4f}")]
+            if last.stats:
+                rows += [("Processing time per frame", f"{last.stats['interFrameProcessingTime_us'] / 1000:.2f} ms"),
+                         ("Processing margin", f"{last.stats['interFrameProcessingMargin_us'] / 1000:.2f} ms")]
+            _fill(self.params, rows)
+            self.params_note.setText("Read from the radar's own frame headers. TI's demo has no command to read the "
+                                     "chirp settings back (slope, bandwidth, samples), so those cannot be shown here.")
 
-    def refresh_from_radar(self) -> None:
+    # ---- the two Load buttons
+    def _job(self, label: str, job, callback) -> None:
         if not RADAR_LOCK.acquire(blocking=False):
-            self.status.setText("A sub-window is talking to the radar; refresh later.")
+            self.status.setText("A sub-window is talking to the radar; try again when it is done.")
             return
-        self.status.setText("Reading firmware and sensor state from the radar…")
-        port = self.port()
+        self.b_fw.setEnabled(False)
+        self.b_cfg.setEnabled(False)
+        self.status.setText(label)
 
-        def work():
-            try:
-                result = probe.read_board(port)
-            except Exception as exc:                  # noqa: BLE001
-                result = exc
-            finally:
-                RADAR_LOCK.release()
-            self.bridge.done.emit(self._refreshed, result)
+        _spawn(self.bridge, job, callback)
 
-        threading.Thread(target=work, daemon=True).start()
-
-    def _refreshed(self, result) -> None:
-        now = f"{datetime.now():%H:%M:%S}"
+    def _finish(self, result, what: str) -> bool:
+        self.b_fw.setEnabled(True)
+        self.b_cfg.setEnabled(True)
         if isinstance(result, Exception):
-            self.status.setText(f"{now}: cannot open {self.port()}: {result}")
+            text = str(result)
+            hint = ("  →  another program has the port open: close the Recorder / TI tools." if "denied" in text else
+                    "  →  is the radar plugged in? Is the port number right?" if "cannot find" in text.lower() else "")
+            self.status.setText(f"{datetime.now():%H:%M:%S}: {what} failed: {text}{hint}")
+            return False
+        return True
+
+    def load_firmware(self) -> None:
+        port = self.port()
+        self._job(f"Asking the radar on {port} …", lambda: probe.read_board(port), self._firmware_loaded)
+
+    def _firmware_loaded(self, result) -> None:
+        if not self._finish(result, "Load firmware"):
             return
-        info, rows = result
+        info, _rows = result
+        now = f"{datetime.now():%H:%M:%S}"
         if info:
-            stamp = f"{datetime.now():%Y-%m-%d %H:%M:%S}"
-            _write_json(LAST_FIRMWARE, {"info": info, "time": stamp, "state_time": f"{stamp} (queryDemoStatus)"})
+            STATE["fw"], STATE["fw_time"] = info, f"{datetime.now():%Y-%m-%d %H:%M:%S}"
             self.status.setText(f"{now}: the radar answered.")
         else:
-            fw = _read_json(LAST_FIRMWARE)
-            fw["silent"] = now
-            _write_json(LAST_FIRMWARE, fw)
-            self.status.setText(f"{now}: the radar did not answer. It is probably running a fast config and too busy "
-                                "to talk; the values shown are the last ones it gave.")
+            self.status.setText(f"{now}: the radar did not answer on {self.port()}. It may be running a fast config and "
+                                "too busy to talk, or it is not in functional mode.")
+        self.reload()
+
+    def load_config(self) -> None:
+        port, seconds = self.data_port(), 4.0
+        self._job(f"Listening on {port} for {seconds:g} s …", lambda: session.listen(port, seconds),
+                  lambda result: self._config_loaded(result, port, seconds))
+
+    def _config_loaded(self, result, port: str, seconds: float) -> None:
+        if not self._finish(result, "Load config"):
+            return
+        stamp = f"{datetime.now():%Y-%m-%d %H:%M:%S}"
+        STATE["radar"] = {"packets": result, "report": tiuart.rate_report(result) if result else None,
+                          "port": port, "seconds": seconds}
+        STATE["radar_time"] = stamp
+        self.status.setText(f"{datetime.now():%H:%M:%S}: " + (f"{len(result)} frame headers received from the radar."
+                                                              if result else "no frame header received."))
         self.reload()
 
     def closeEvent(self, event) -> None:
