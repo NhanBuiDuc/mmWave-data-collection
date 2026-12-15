@@ -16,6 +16,8 @@ import subprocess
 import threading
 
 from PyQt5 import QtCore, QtGui, QtWidgets
+import numpy as np
+import pyqtgraph as pg
 
 from radarpipe.cfgverify import lvds, probe, session, ti_dca, ti_reference, tiuart
 from radarpipe.config import RadarConfig
@@ -25,6 +27,8 @@ TRY_CONFIGS = session.ROOT / "apps" / "config_check" / "configs"      # cfgs for
 STATE_DIR = session.ROOT / "verify"
 LAST_ACCEPTED = STATE_DIR / "last_accepted.cfg"
 FIRMWARE_FILE = {"xWR68xx": "xwr68xx_mmw_demo.bin"}      # the TI out-of-box demo binary of each platform
+BIN_MS = 0.25                                            # width of one bar of the picture
+WINDOW_MS = 100.0                                        # width of the picture of the radar's frames
 GREEN, RED, AMBER, GREY = "#1b7f3b", "#b3261e", "#9a6700", "#555"
 ROW_COLORS = {probe.OK: "#e6f4ea", probe.ERROR: "#fce8e6", probe.UNKNOWN: "#fce8e6", probe.SILENT: "#fff4e5"}
 RADAR_LOCK = threading.Lock()                            # one window at a time talks to the radar
@@ -553,6 +557,24 @@ class Window(QtWidgets.QMainWindow):
         cards.addWidget(b2, 2)
         cards.addWidget(b3, 2)
 
+        # ---- what the radar puts on the wire: one bar per frame, 100 ms of it: count the bars
+        self.plot = pg.PlotWidget(background="w")
+        self.plot.setFixedHeight(190)
+        self.plot.setMouseEnabled(False, False)
+        self.plot.hideButtons()
+        self.plot.showGrid(x=True, y=False, alpha=0.4)
+        self.plot.getAxis("bottom").setLabel("time (ms)")
+        self.plot.getAxis("left").setStyle(showValues=False)
+        self.plot.setYRange(0, 1.35, padding=0)
+        self.plot.setXRange(0, WINDOW_MS, padding=0)
+        self.plot.getAxis("bottom").setTickSpacing(10, 5)
+        self.plot_title = QtWidgets.QLabel("Frames on the wire: press Load config from radar")
+        self.plot_title.setStyleSheet("font-size: 15px; font-weight: bold;")
+        plot_box = QtWidgets.QGroupBox("Look at 100 ms of the radar's output: one bar = one frame of raw ADC data")
+        pl = QtWidgets.QVBoxLayout(plot_box)
+        pl.addWidget(self.plot_title)
+        pl.addWidget(self.plot)
+
         self.params = _kv_table()
         self.params_note = QtWidgets.QLabel()
         self.params_note.setWordWrap(True)
@@ -575,6 +597,7 @@ class Window(QtWidgets.QMainWindow):
         lay = QtWidgets.QVBoxLayout()
         lay.addLayout(buttons)
         lay.addLayout(cards)
+        lay.addWidget(plot_box)
         lay.addLayout(lower, 1)
         lay.addWidget(self.status)
         central = QtWidgets.QWidget()
@@ -618,12 +641,14 @@ class Window(QtWidgets.QMainWindow):
 
         rep = STATE["radar"]
         if rep is None:
+            self._draw_frames(None)
             self.rate_value.setText("—")
             self.rate_sub.setText("not read yet")
             self.params.setRowCount(0)
             self.params_note.setText("")
             return
         uart, raw, r = rep["packets"], rep["lvds"], rep["report"]
+        self._draw_frames(raw)
         rows: list[tuple[str, str]] = []
         if raw:
             rows += [("Raw data: frame rate", f"{raw.frame_rate_hz:.3f} Hz  (period {raw.period_ms:.4f} ms)"),
@@ -658,6 +683,32 @@ class Window(QtWidgets.QMainWindow):
         notes.append("Both are the radar's own output, read without sending it anything. TI's demo has no command to read "
                      "the chirp settings back (slope, bandwidth), so those cannot be shown.")
         self.params_note.setText(" ".join(notes))
+
+    def _draw_frames(self, raw) -> None:
+        """The radar's raw-data packets over 100 ms, counted per 0.25 ms: every frame is one tall block; blocks 5 ms
+        apart are 200 Hz, 10 ms apart 100 Hz. Nothing is detected or fitted here, these are the packets as they came."""
+        self.plot.clear()
+        if raw is None or len(raw.starts_s) < 3:
+            self.plot_title.setText("Frames on the wire: " + ("no raw data" if raw is None and STATE["radar"] else
+                                                               "press Load config from radar"))
+            return
+        bins = np.arange(0.0, WINDOW_MS + BIN_MS, BIN_MS)
+        packets = raw.packet_times_s.astype(float) * 1e3
+        best = None                                                  # the PC delivers a packet late now and then (Windows):
+        for origin in raw.starts_s[1:max(2, len(raw.starts_s) - 22):4] * 1e3:   # show the 100 ms where it did so least
+            counts, _ = np.histogram(packets - origin + 0.05, bins=bins)
+            score = int(counts.max())
+            if best is None or score < best[0]:
+                best = (score, counts)
+        counts = best[1]
+        self.plot.addItem(pg.BarGraphItem(x=bins[:-1] + BIN_MS / 2, height=counts / max(1, counts.max()), width=BIN_MS,
+                                          brush=pg.mkBrush("#1f6feb"), pen=pg.mkPen(None)))
+        label = pg.TextItem(f"frames {raw.period_ms:.2f} ms apart", color="#b3261e", anchor=(0, 0))
+        label.setPos(1.0, 1.32)
+        self.plot.addItem(label)
+        self.plot.addItem(pg.PlotCurveItem([0.6, 0.6 + raw.period_ms], [1.12, 1.12], pen=pg.mkPen("#b3261e", width=3)))
+        self.plot_title.setText(f"Blocks {raw.period_ms:.1f} ms apart  →  {raw.frame_rate_hz:.0f} frames per second "
+                                f"(count the blocks: {WINDOW_MS * raw.frame_rate_hz / 1000:.0f} in {WINDOW_MS:g} ms)")
 
     # ---- the two Load buttons
     def _job(self, label: str, job, callback) -> None:

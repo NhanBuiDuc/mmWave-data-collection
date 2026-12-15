@@ -11,7 +11,7 @@ arrive are timed with the PC clock; the radar has to be running already (sensorS
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import socket
 import time
 
@@ -34,6 +34,8 @@ class LvdsReport:
     data_rate_mb_s: float        # all bytes / time
     lost_packets: int            # holes in the byte offsets of the stream
     coherence: float             # 0..1: how sharply the burst starts repeat at that rate (1 = perfectly regular)
+    starts_s: np.ndarray = field(default_factory=lambda: np.zeros(0))   # burst start times, seconds from the first packet
+    packet_times_s: np.ndarray = field(default_factory=lambda: np.zeros(0))   # arrival time of every packet (for the picture)
 
     def lines(self) -> list[str]:
         return [f"raw-data packets            {self.packets} in {self.seconds:.1f} s",
@@ -88,7 +90,8 @@ def analyse(times: np.ndarray, offsets: np.ndarray, sizes: np.ndarray) -> LvdsRe
     return LvdsReport(
         packets=n, seconds=span, bursts=len(t0), frame_rate_hz=rate, period_ms=1e3 / rate,
         bytes_per_frame=int(round(bytes_per_frame)), burst_ms=float(np.median(burst_len)) * 1e3,
-        data_rate_mb_s=float(sizes.sum()) / span / 1e6, lost_packets=lost, coherence=coherence)
+        data_rate_mb_s=float(sizes.sum()) / span / 1e6, lost_packets=lost, coherence=coherence,
+        starts_s=t0 - times[0], packet_times_s=(times - times[0]).astype(np.float32))
 
 
 def listen(seconds: float = 3.0) -> LvdsReport | None:

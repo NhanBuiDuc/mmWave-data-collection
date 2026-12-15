@@ -12,6 +12,10 @@ The main window **starts empty** and shows only what is read from the radar itse
 2. the **frame headers on the data UART** (COM5): the firmware's own frame counter and 200 MHz chip clock -> frame rate on
    the chip's clock. At 200 Hz the demo is too busy to write headers (~7 ms of processing per frame): then only reading 1 is shown.
 
+The main window also **draws 100 ms of the radar's output** (the raw-data packets as they arrive, 0.25 ms per bar):
+each frame is one tall block, so blocks 5 ms apart = 200 Hz, 10 ms apart = 100 Hz, 20 ms apart = 50 Hz; count them.
+Nothing is detected or fitted for the picture (the 100 ms where the PC delivered packets most evenly is shown).
+
 At 100 Hz the two agree (100.002 Hz from the bursts, 99.999 Hz from the chip clock). TI's demo has no command that reads the chirp
 settings back (slope, bandwidth), so those are not shown. The raw-data reading needs the DCA1000 connected and the sensor already
 started (it sets the DCA1000 FPGA to stream, as the Recorder does).
