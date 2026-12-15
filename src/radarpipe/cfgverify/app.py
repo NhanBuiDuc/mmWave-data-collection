@@ -187,6 +187,7 @@ class ToolWindow(QtWidgets.QDialog):
                                   "border: 1px solid #ddd; border-radius: 4px;")
 
     def run(self, status: str, job, callback) -> None:
+        self.parent().stop_live()                     # the live picture of the main window lets go of the radar first
         if not RADAR_LOCK.acquire(blocking=False):
             self.set_status("Another window is talking to the radar; wait until it finishes.", AMBER)
             return
@@ -572,7 +573,14 @@ class Window(QtWidgets.QMainWindow):
         self.plot_title.setStyleSheet("font-size: 15px; font-weight: bold;")
         plot_box = QtWidgets.QGroupBox("Look at 100 ms of the radar's output: one bar = one frame of raw ADC data")
         pl = QtWidgets.QVBoxLayout(plot_box)
-        pl.addWidget(self.plot_title)
+        self.b_live = QtWidgets.QPushButton("▶ Live view")
+        self.b_live.setToolTip("Keeps listening to the radar's raw-data stream and redraws the picture five times a second. "
+                               "Starts the DCA1000 stream, so do not use it while the Recorder is recording.")
+        self.b_live.clicked.connect(self.toggle_live)
+        head = QtWidgets.QHBoxLayout()
+        head.addWidget(self.plot_title, 1)
+        head.addWidget(self.b_live)
+        pl.addLayout(head)
         pl.addWidget(self.plot)
 
         self.params = _kv_table()
@@ -603,6 +611,12 @@ class Window(QtWidgets.QMainWindow):
         central = QtWidgets.QWidget()
         central.setLayout(lay)
         self.setCentralWidget(central)
+        self._live_stop = threading.Event()
+        self._live_thread: threading.Thread | None = None
+        self._live_view: dict | None = None
+        self._live_timer = QtCore.QTimer(self)
+        self._live_timer.setInterval(200)
+        self._live_timer.timeout.connect(self._live_tick)
         self.reload()
 
     def port(self) -> str:
@@ -700,18 +714,90 @@ class Window(QtWidgets.QMainWindow):
             score = int(counts.max())
             if best is None or score < best[0]:
                 best = (score, counts)
-        counts = best[1]
+        self._draw_counts(best[1], raw.period_ms)
+
+    def _draw_counts(self, counts, period_ms: float) -> None:
+        bins = np.arange(0.0, WINDOW_MS + BIN_MS, BIN_MS)
+        self.plot.clear()
         self.plot.addItem(pg.BarGraphItem(x=bins[:-1] + BIN_MS / 2, height=counts / max(1, counts.max()), width=BIN_MS,
                                           brush=pg.mkBrush("#1f6feb"), pen=pg.mkPen(None)))
-        label = pg.TextItem(f"frames {raw.period_ms:.2f} ms apart", color="#b3261e", anchor=(0, 0))
+        label = pg.TextItem(f"frames {period_ms:.2f} ms apart", color="#b3261e", anchor=(0, 0))
         label.setPos(1.0, 1.32)
         self.plot.addItem(label)
-        self.plot.addItem(pg.PlotCurveItem([0.6, 0.6 + raw.period_ms], [1.12, 1.12], pen=pg.mkPen("#b3261e", width=3)))
-        self.plot_title.setText(f"Blocks {raw.period_ms:.1f} ms apart  →  {raw.frame_rate_hz:.0f} frames per second "
-                                f"(count the blocks: {WINDOW_MS * raw.frame_rate_hz / 1000:.0f} in {WINDOW_MS:g} ms)")
+        self.plot.addItem(pg.PlotCurveItem([0.6, 0.6 + period_ms], [1.12, 1.12], pen=pg.mkPen("#b3261e", width=3)))
+        rate = 1000.0 / period_ms
+        self.plot_title.setText(f"Blocks {period_ms:.1f} ms apart  →  {rate:.0f} frames per second "
+                                f"(count the blocks: {WINDOW_MS * rate / 1000:.0f} in {WINDOW_MS:g} ms)")
+
+    # ---- live view: the same picture, redrawn five times a second until stopped
+    def toggle_live(self) -> None:
+        if self._live_thread is not None:
+            self.stop_live()
+            return
+        if not RADAR_LOCK.acquire(blocking=False):
+            self.status.setText("A sub-window is talking to the radar; try again when it is done.")
+            return
+        self._live_stop.clear()
+        self._live_view = None
+        stop = self._live_stop
+
+        def work():
+            error = ""
+            try:
+                lvds.LiveReader(lambda view: setattr(self, "_live_view", view)).run(stop)
+            except Exception as exc:                  # noqa: BLE001  DCA1000 not reachable, port busy ...
+                error = str(exc)
+            finally:
+                RADAR_LOCK.release()
+            self._live_view = {"ended": error}
+
+        self._live_thread = threading.Thread(target=work, daemon=True)
+        self._live_thread.start()
+        self.b_live.setText("■ Stop")
+        self.b_fw.setEnabled(False)
+        self.b_cfg.setEnabled(False)
+        self.status.setText("Live: listening to the radar's raw data (nothing is sent to the radar).")
+        self._live_timer.start()
+
+    def stop_live(self) -> None:
+        if self._live_thread is None:
+            return
+        self._live_stop.set()
+        self._live_thread.join(5.0)
+        self._live_end("")
+
+    def _live_end(self, error: str) -> None:
+        self._live_timer.stop()
+        self._live_thread = None
+        self._live_view = None
+        self.b_live.setText("▶ Live view")
+        self.b_fw.setEnabled(True)
+        self.b_cfg.setEnabled(True)
+        if error:
+            self.status.setText(f"{datetime.now():%H:%M:%S}: live view stopped: {error}")
+        else:
+            self.status.setText(f"{datetime.now():%H:%M:%S}: live view stopped.")
+        self.reload()
+
+    def _live_tick(self) -> None:
+        view = self._live_view
+        if view is None:
+            return
+        if "ended" in view:
+            self._live_end(view["ended"])
+            return
+        rate, counts = view["rate_hz"], view["counts"]
+        if rate is None or counts is None:
+            self.plot.clear()
+            self.plot_title.setText("Live: waiting for raw data … (is the sensor started?)")
+            return
+        self._draw_counts(counts, 1000.0 / rate)
+        self.rate_value.setText(f"{rate:.2f} Hz")
+        self.rate_sub.setText(f"live, from the radar's raw-data bursts, {datetime.now():%H:%M:%S}")
 
     # ---- the two Load buttons
     def _job(self, label: str, job, callback) -> None:
+        self.stop_live()
         if not RADAR_LOCK.acquire(blocking=False):
             self.status.setText("A sub-window is talking to the radar; try again when it is done.")
             return
@@ -779,6 +865,7 @@ class Window(QtWidgets.QMainWindow):
         self.reload()
 
     def closeEvent(self, event) -> None:
+        self.stop_live()
         for w in self._windows.values():
             w.close()
         super().closeEvent(event)

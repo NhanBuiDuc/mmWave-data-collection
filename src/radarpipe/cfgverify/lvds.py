@@ -118,3 +118,67 @@ def listen(seconds: float = 3.0) -> LvdsReport | None:
             dca.stop_record()
             sock.close()
     return analyse(np.array(times), np.array(offsets), np.array(sizes))
+
+
+def scope(times: np.ndarray, window_ms: float = 100.0, bin_ms: float = 0.25) -> np.ndarray | None:
+    """Packets per `bin_ms` over the newest full `window_ms`, started at a burst start (like an oscilloscope trigger,
+    so the blocks stay in place from one refresh to the next). None when there is not enough to show yet."""
+    if len(times) < 20:
+        return None
+    gaps = np.diff(times)
+    starts = np.concatenate([[0], np.where(gaps > max(GAP_FLOOR_S, 20.0 * float(np.median(gaps))))[0] + 1])
+    ready = [i for i in starts if times[i] + window_ms / 1e3 <= times[-1]]
+    if not ready:
+        return None
+    bins = np.arange(0.0, window_ms + bin_ms, bin_ms)
+    return np.histogram((times - times[ready[-1]]) * 1e3 + 0.05, bins=bins)[0]
+
+
+class LiveReader:
+    """Keeps listening to the raw-data stream and calls `on_view(dict)` about five times a second with the newest
+    100 ms (`counts`) and, every half second, the frame rate over the last `keep_s` seconds. Sends nothing to the radar.
+    The DCA1000 command socket is only held while the FPGA is started and stopped, so the radar can be reset and
+    configured by another window while this runs."""
+
+    def __init__(self, on_view, keep_s: float = 2.5):
+        self.on_view = on_view
+        self.keep_s = keep_s
+
+    def run(self, stop) -> None:
+        sock = dca1000.open_data_socket()
+        try:
+            with dca1000.DCA1000() as dca:
+                dca.configure()
+                dca.start_fresh_record(sock)
+            sock.settimeout(0.05)
+            buf: list[tuple[float, int, int]] = []
+            last_view = last_rate = 0.0
+            rate = bursts = coherence = None
+            while not stop.is_set():
+                try:
+                    packet = dca1000.read_data_packet(sock)
+                except socket.timeout:
+                    packet = None
+                now = time.perf_counter()
+                if packet is not None:
+                    buf.append((now, packet[0], len(packet[1])))
+                keep_from = next((i for i, b in enumerate(buf) if b[0] >= now - self.keep_s), len(buf))
+                del buf[:keep_from]
+                if now - last_view >= 0.2:
+                    last_view = now
+                    arr = np.array(buf) if buf else np.zeros((0, 3))
+                    fresh = len(arr) and now - arr[-1, 0] < 0.5
+                    if now - last_rate >= 0.5:
+                        last_rate = now
+                        rep = analyse(arr[:, 0], arr[:, 1].astype(np.int64), arr[:, 2].astype(np.int64)) if fresh else None
+                        rate, bursts, coherence = (rep.frame_rate_hz, rep.bursts, rep.coherence) if rep else (None,) * 3
+                    self.on_view({"counts": scope(arr[:, 0]) if fresh else None, "rate_hz": rate if fresh else None,
+                                  "coherence": coherence, "packets": len(arr),
+                                  "silent_s": float(now - arr[-1, 0]) if len(arr) else None})
+        finally:
+            try:
+                with dca1000.DCA1000() as dca:
+                    dca.stop_record()
+            except Exception:                         # noqa: BLE001  the DCA1000 may be gone: nothing left to stop
+                pass
+            sock.close()
