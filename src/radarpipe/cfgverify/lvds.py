@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import socket
+import threading
 import time
 
 import numpy as np
@@ -147,10 +148,17 @@ def scope(times: np.ndarray, window_ms: float = 100.0, bin_ms: float = 0.25) -> 
     ready = [i for i in starts if times[i] + window_ms / 1e3 <= times[-1]]
     if not ready:
         return None
-    t_ms = (times - times[ready[-1]]) * 1e3 + 0.05
-    t_ms = t_ms[(t_ms >= 0) & (t_ms < window_ms)]
+    # The PC can only deliver a packet late, never early, so a stall merges two frames into one block and never invents
+    # one: of the newest triggers, draw the window in which the most blocks arrived on time.
     bins = np.arange(0.0, window_ms + bin_ms, bin_ms)
-    return np.histogram(t_ms, bins=bins)[0], block_starts(t_ms)
+    best = None
+    for i in ready[-12:]:
+        t_ms = (times - times[i]) * 1e3 + 0.05
+        t_ms = t_ms[(t_ms >= 0) & (t_ms < window_ms)]
+        blocks = block_starts(t_ms)
+        if best is None or len(blocks) >= len(best[1]):
+            best = (np.histogram(t_ms, bins=bins)[0], blocks)
+    return best
 
 
 class LiveReader:
@@ -164,6 +172,8 @@ class LiveReader:
         self.keep_s = keep_s
 
     def run(self, stop) -> None:
+        """One thread only reads and time-stamps packets (it must never wait for anything else, or the packets queue up
+        and get the same time); this thread analyses a snapshot of them."""
         sock = dca1000.open_data_socket()
         try:
             with dca1000.DCA1000() as dca:
@@ -171,32 +181,44 @@ class LiveReader:
                 dca.start_fresh_record(sock)
             sock.settimeout(0.05)
             buf: list[tuple[float, int, int]] = []
-            last_view = last_rate = 0.0
-            rate = bursts = coherence = None
-            while not stop.is_set():
-                try:
-                    packet = dca1000.read_data_packet(sock)
-                except socket.timeout:
-                    packet = None
+            lock = threading.Lock()
+
+            def read() -> None:
+                while not stop.is_set():
+                    try:
+                        packet = dca1000.read_data_packet(sock)
+                    except socket.timeout:
+                        continue
+                    except OSError:
+                        return
+                    if packet is None:
+                        continue
+                    now = time.perf_counter()
+                    with lock:
+                        buf.append((now, packet[0], len(packet[1])))
+                        if buf[0][0] < now - self.keep_s:
+                            del buf[:next((i for i, b in enumerate(buf) if b[0] >= now - self.keep_s), len(buf))]
+
+            reader = threading.Thread(target=read, daemon=True)
+            reader.start()
+            last_rate = 0.0
+            rate = coherence = None
+            while not stop.wait(0.2):
+                with lock:
+                    snap = list(buf)
                 now = time.perf_counter()
-                if packet is not None:
-                    buf.append((now, packet[0], len(packet[1])))
-                keep_from = next((i for i, b in enumerate(buf) if b[0] >= now - self.keep_s), len(buf))
-                del buf[:keep_from]
-                if now - last_view >= 0.2:
-                    last_view = now
-                    arr = np.array(buf) if buf else np.zeros((0, 3))
-                    fresh = len(arr) and now - arr[-1, 0] < 0.5
-                    if now - last_rate >= 0.5:
-                        last_rate = now
-                        rep = analyse(arr[:, 0], arr[:, 1].astype(np.int64), arr[:, 2].astype(np.int64)) if fresh else None
-                        rate, bursts, coherence = (rep.frame_rate_hz, rep.bursts, rep.coherence) if rep else (None,) * 3
-                    shown = scope(arr[:, 0]) if fresh else None
-                    secs = float(arr[-1, 0] - arr[0, 0]) if len(arr) > 1 else 0.0
-                    self.on_view({"counts": shown[0] if shown else None, "starts_ms": shown[1] if shown else None,
-                                  "rate_hz": rate if fresh else None, "coherence": coherence, "packets": len(arr),
-                                  "mb_s": float(arr[:, 2].sum()) / secs / 1e6 if secs > 0 else 0.0,
-                                  "silent_s": float(now - arr[-1, 0]) if len(arr) else None})
+                arr = np.array(snap) if snap else np.zeros((0, 3))
+                fresh = len(arr) > 1 and now - arr[-1, 0] < 0.5
+                if now - last_rate >= 0.5:
+                    last_rate = now
+                    rep = analyse(arr[:, 0], arr[:, 1].astype(np.int64), arr[:, 2].astype(np.int64)) if fresh else None
+                    rate, coherence = (rep.frame_rate_hz, rep.coherence) if rep else (None, None)
+                shown = scope(arr[:, 0]) if fresh else None
+                secs = float(arr[-1, 0] - arr[0, 0]) if len(arr) > 1 else 0.0
+                self.on_view({"counts": shown[0] if shown else None, "starts_ms": shown[1] if shown else None,
+                              "rate_hz": rate if fresh else None, "coherence": coherence, "packets": len(arr),
+                              "mb_s": float(arr[:, 2].sum()) / secs / 1e6 if secs > 0 else 0.0})
+            reader.join(1.0)
         finally:
             try:
                 with dca1000.DCA1000() as dca:

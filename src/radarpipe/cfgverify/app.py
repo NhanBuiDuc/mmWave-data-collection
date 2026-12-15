@@ -725,14 +725,13 @@ class Window(QtWidgets.QMainWindow):
     def _draw_counts(self, counts, starts_ms) -> None:
         """What is drawn is only what was received: bars = packets per 0.25 ms; the red bar spans the first two blocks
         seen; the title counts the blocks in the picture and measures their spacing (nothing fitted or assumed)."""
+        if len(starts_ms) < 2:                        # not a usable picture: keep the previous one on screen
+            return
         bins = np.arange(0.0, WINDOW_MS + BIN_MS, BIN_MS)
         self.plot.clear()
         self.plot.addItem(pg.BarGraphItem(x=bins[:-1] + BIN_MS / 2, height=counts / max(1, counts.max()), width=BIN_MS,
                                           brush=pg.mkBrush("#1f6feb"), pen=pg.mkPen(None)))
         n = len(starts_ms)
-        if n < 2:
-            self.plot_title.setText(f"{n} block in {WINDOW_MS:g} ms (too few to measure a spacing)")
-            return
         spacing = float(starts_ms[-1] - starts_ms[0]) / (n - 1)      # first to last block, so one late packet cannot skew it
         self.plot.addItem(pg.PlotCurveItem([starts_ms[0], starts_ms[1]], [1.12, 1.12], pen=pg.mkPen("#b3261e", width=3)))
         label = pg.TextItem(f"{starts_ms[1] - starts_ms[0]:.2f} ms", color="#b3261e", anchor=(0, 0))
